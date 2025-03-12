@@ -1,0 +1,3 @@
+[submodule "third-party/fast.cu"]
+	path = third-party/fast.cu
+	url = https://github.com/pranjalssh/fast.cu
