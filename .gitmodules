@@ -1,3 +1,6 @@
 [submodule "third-party/fast.cu"]
 	path = third-party/fast.cu
 	url = https://github.com/pranjalssh/fast.cu
+[submodule "third-party/cfx-article-src"]
+	path = third-party/cfx-article-src
+	url = https://github.com/ColfaxResearch/cfx-article-src
