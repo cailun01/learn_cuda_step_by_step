@@ -4,3 +4,9 @@
 [submodule "third-party/cfx-article-src"]
 	path = third-party/cfx-article-src
 	url = https://github.com/ColfaxResearch/cfx-article-src
+[submodule "third-party/SGEMM_CUDA"]
+	path = third-party/SGEMM_CUDA
+	url = https://github.com/siboehm/SGEMM_CUDA
+[submodule "third-party/cudacodes"]
+	path = third-party/cudacodes
+	url = https://github.com/Maharshi-Pandya/cudacodes
