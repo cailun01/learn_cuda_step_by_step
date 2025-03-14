@@ -139,7 +139,7 @@ for (int k = 0; k < K; ++k) {
 我们的 H100 矩阵乘法内核将遵循这种通过乘以较小的矩阵块来计算输出块的结构。Simon 的博客进一步介绍了如何通过将部分块从共享内存（SMEM）移动到寄存器中来充分利用寄存器空间。我们在这里不会详细讨论这些内容，因为我们的内核并没有使用它们。
 
 ### setup
-在博客的其余部分，我们将考虑使用 bfloat16 类型的方形大矩阵（M=N=K=4096）。bfloat16 是一种专门用于近期深度学习应用中的16位数据类型。对于我们的内核性能来说，它与常规的 fp16 没有任何不同。矩阵 B 和 C 以列优先顺序存储，而 A 以行优先顺序存储。这是矩阵乘法基准测试的常见设置。
+在博客的其余部分，我们将考虑使用 bfloat16 类型的方形大矩阵（M=N=K=4096）。bfloat16 是一种专门用于深度学习应用中的16位数据类型。对于我们的内核性能来说，它与常规的 fp16 没有任何不同。矩阵 B 和 C 以列优先顺序存储，而 A 以行优先顺序存储。这是矩阵乘法基准测试的常见设置。
 
 我们使用均值为 0，标准差为 1 的正态分布来初始化矩阵。这被证明是性能测量的最佳分布。感兴趣的读者可以参考 Horace He 的博客获取更多细节。
 
@@ -149,11 +149,11 @@ for (int k = 0; k < K; ++k) {
 
 ## What lies in H100
 让我们来看看一些 H100 的规格，以了解这款 GPU 的新特性。
-H100 有两种变体：PCIe 和 SXM。它们非常相似，除了 SXM 变体稍快一些。我的机器配备的是 H100 SXM，其规格如下：
+H100 有两种版本：PCIe 和 SXM。它们非常相似，除了 SXM 版本稍快一些。我的机器配备的是 H100 SXM，其规格如下：
 
 - 132 个流式多处理器（SM）
 - 每个 SM 有 1024 个线程
-- 每个 SM 有 4 个 Tensor Cores
+- 每个 SM 有 4 个 Tensor Core
 - 80GB 高带宽内存（3.35TB/s）
 - 每个 SM 有 256KB 组合的共享内存 + L1 缓存
 - 每个 SM 有 65,536 个寄存器
@@ -183,9 +183,9 @@ wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16
 + B：存储在共享内存中的 bfloat16 类型的 kxn 矩阵。  
 + C：存储在寄存器中的 32 位浮点类型的 mxn 矩阵。
 
-存储矩阵 A 和 B 需要 (64*16 + 16*16) * 2 字节 = 2.5KB 的共享内存。
+存储矩阵 A 和 B 需要 (64 * 16 + 16 * 16) * 2 字节 = 2.5KB 的共享内存。
 
-存储矩阵 C 将需要 64*16 = 1024 个寄存器。
+存储矩阵 C 将需要 64 * 16 = 1024 个寄存器。
 
 需要注意的是，单个 GPU 线程最多只能使用 256 个寄存器 —— 因此张量核心指令需要在一个流式多处理器（SM）中通过 128 个线程来存储矩阵 C！注意，一个 warp 包含 32 个线程，因此 128 个线程将由 4 个 warp 组成。在 Hopper 架构中，这组 4 个 warp 被称为 warp-group（warp 组）。当我们把矩阵 C 分布到一个 warp-group 中时，每个线程需要 1024/128 = 8 个寄存器——这是一个非常合理的数量。需要注意的是，该指令被称为 **wgmma**，代表 **warp-group-matrix-multiply-add**（warp 组矩阵乘加）。
 
@@ -373,10 +373,109 @@ for (int m_it = 0; m_it < BM/WGMMA_M; ++m_it) {
 
 
 ## Profiling
+我们的内核在其生命周期内执行三项基本操作：加载、张量核心操作和存储。加载和张量核心操作在k维度上循环进行。一旦计算完成，我们将所有值存储到输出矩阵中：
 
+![load compute and store](load_tc_store.png)
+
+这一可视化对于揭示进一步的优化至关重要。首先，让我们也对可视化进行量化，测量每个加载、计算和存储阶段所花费的时间。这是通过GPU线程消耗的时钟周期数来衡量的：
+```cuda
+int sumLoad = 0, cntLoad = 0;
+clock_t start = clock();
+// load operation
+sumLoad += clock() - start;
+++cntLoad;
+```
+一旦我们获得了所有操作所消耗的时间，我们便可以在内核结束时将这些信息存储到一个全局数组中：
+```
+if (threadIdx.x == 0) {
+    // We store 2 values in dbg array
+    // for each thread block
+    dbg[2 * blockIdx.x] = sumLoad;
+    dbg[2 * blockIdx.x + 1] = cntLoad;
+}
+```
+一旦内核运行结束，我们将对所有线程块的加载时间进行平均。需要注意的是，对于我们的使用场景而言，存储每个线程块中一个线程的信息已足够。以下是我们发现的结果：
+```
+加载时间：1415  
+张量核心操作时间：703  
+存储时间：4572  
+```
+我们可以看到，张量核心操作的速度是加载操作的2倍。存储操作的速度慢了6.4倍，但它只运行一次，而加载+张量核心的循环则运行了128次。这些数值会随着不同分块大小的变化而变化，但通过量化它们，我们可以更好地了解实际情况。
 
 
 ## Kernel 4: Hiding load latencies
+有趣的是，如果我们能够并行运行加载操作和张量核心操作，就有可能隐藏加载延迟。
+
+这可以被视为一个生产者-消费者问题。我们运行紧密循环的生产者（加载）和消费者（张量核心）。与其顺序执行它们，不如将它们解耦并并行运行。
+
+![producer and comsumer](producer-consumer.png)
+
+生产者将不断加载数据块并将其放入队列中。消费者则会在数据到达时不断从队列中取出并进行处理。如果生产者速度足够快，队列还可以存储多个数据项。这样一来，生产者和消费者都不会受到彼此延迟的影响。
+
+为了实现这一点，我们将使用CUDA编程指南中的[Warp Specialization](https://docs.nvidia.com/cuda/cuda-c-programming-guide/#spatial-partitioning-also-known-as-warp-specialization)技术。这会在一个线程块中启动两个线程束组（warpgroup），一个线程束组充当生产者，另一个充当消费者。我们将使用屏障（barriers）和循环缓冲区来实现共享队列。
+
+让我们初始化我们的数据结构：
+
+```
+// Barriers for synchronization
+__shared__ barrier full[QSIZE], empty[QSIZE];
+// buffers to store QSIZE chunks from A and B matrices
+__shared__ bf16 sA[QSIZE * BM * BK], sB[QSIZE * BN * BK];
+
+if (threadIdx.x == 0) {
+    // Initialize barriers with 128 + 1 tokens
+    // 1 producer thread and 128 consumer threads
+    for (int i = 0; i < QSIZE; ++i) {
+        init(&full[i], 128 + 1);
+        init(&empty[i], 128 + 1);
+    }
+}
+__syncthreads();
+```
+
+生产者将以循环的方式从索引0开始，不断将数据块加载到共享缓冲区中。在加载数据块之前，它会调用`empty[i].wait()`来检查共享缓冲区中的索引是否已准备好被填充。填充完成后，它会调用`full[i].arrive()`，向消费者发出信号，表明该索引已准备好被消费。
+
+// Producer thread synchronization
+if (tid == 0) {
+    int idx = 0;
+    for (int bk_it = 0; bk_it < num_blocks_k; ++bk_it, idx = (idx + 1) % QSIZE) {
+        // Wait for tile `idx` to be empty
+        auto token = empty[idx].arrive();
+        empty[idx].wait(token);
+
+        // ... Load tile `idx` asynchronously with TMA ...
+
+        // Mark tile `idx` as full after TMA load will be completed
+        cuda::device::barrier_arrive_tx(full[idx], 1, (BK*BN + BK*BM)*sizeof(bf16));
+    }
+}
+
+类似地，消费者会调用 `full[i].wait()` 来等待数据块被加载到共享缓冲区的指定索引位置。在消费完数据后，它会通过调用 `empty[i].arrive()` 向生产者发出信号。需要注意的是，我们在初始化屏障时，会让生产者认为共享缓冲区在最初是空的。
+```
+// Consumer warpgroup synchronization
+// Initially, mark all buffer positions as empty
+for (int i = 0; i < QSIZE; ++i) {
+    empty[i].arrive();
+}
+
+// ... consumer logic ...
+int idx = 0;
+for (int bk_it = 0; bk_it < num_blocks_k; ++bk_it, idx = (idx + 1) % QSIZE) {
+    // Wait for tile `idx` to be full
+    auto token = full[idx].arrive();
+    full[idx].wait(token);
+
+    // ... Process tile `idx` using WMMA ...
+
+    // Mark tile `idx` as empty
+    empty[idx].arrive();
+}
+```
+这是一个具有共享缓冲区大小为2的流程图。我们展示了每次与生产者/消费者交互后队列的状态。请注意，生产者和消费者并行运行，它们的速度可能不相同，如本示例所示：
+![producer and comsumer data flow](producer_consumer_flow_diagram.png)
+
+### 性能
+在使用128 x 128的块大小和QSIZE=5的情况下，这达到了498 TFLOPs的性能。
 
 ## Kernel 5: Pushing Tile size limit
 
