@@ -5,94 +5,7 @@ The translation is done purely for educational purposes and no commercial activi
 If you have any questions or need further information, please feel free to contact us.
 
 
-# English Version
-
-In this post, we’ll iteratively implement a CUDA kernel for matrix multiplication on latest generation1 NVIDIA hardware: H100.
-
-We’ll gain a deep understanding of H100 architecture and showcase these optimizations step by step. The final kernel outperforms cuBLAS by 7% for N=4096. It fits in a single C++ file without any dependencies.
-
-This post is intended as a sequel to Simon’s [legendary blog](https://siboehm.com/articles/22/CUDA-MMM) which showcases similar optimizations for A6000 GPU. However H100 GPUs are completely different beasts, requiring entirely different algorithms. As an example, algorithm from Simon’s blog is only able to achieve 4% of cuBLAS performance2. In this post, we will pick up from Simon’s blog and iteratively reach 107% of cuBLAS.
-
-All my code is available on [Github](../../../third-party/fast.cu).
-
-| Kernel                | TFLOPs | Performance relative to cuBLAS |
-|-----------------------|--------|--------------------------------|
-| 1. cuBLAS             | 716.7  | 100%                           |
-| 2. Simon's algorithm  | 31.8   | 4%                             |
-| 3. Tensor core        | 317.6  | 44%                            |
-| 4. Larger tiles       | 423    | 59%                            |
-| 5. Async loads        | 498.2  | 70%                            |
-| 6. Pushing tile size limit | 631.9  | 88%                            |
-| 7. Hiding store latency | 660.1  | 92%                            |
-| 8. Faster Barriers    | 704.9  | 98%                            |
-| 9. Thread Block Clusters | 734.2  | 102%                           |
-| 10. Micro-optimizations | 747.3  | 104%                           |
-| 11. Async Stores      | 758.5  | 106%                           |
-| 12. Hilbert Curves    | 763.9  | 107%                           |
-
-Our aim is not to be a cuBLAS replacement, but to design a slightly faster, yet simplistic, matmul kernel which works for generally large matrices. cuBLAS performs well for varying matrix sizes, like small matrices with very large k-dimension or matrix-vector multiplications(relevant for LLM inference).
-
-## Quick recap from Simon’s blog
-Let’s go over basic structure of matrix multiplication algorithm that Simon covered. We compute C[m, n] = A[m, k] x B[k, n] as shown in figure below:
-
-![Basic structure of matrix multiplication](basic-structure-of-matrix-multiplication.png)
-
-
-We break down large matrix multiplication into computing several output tiles. Each tile is BM x BN size - which represents a portion of output matrix C. We assign a thread block to compute this tile - which has upto 1024 threads working together.
-
-To compute all outputs in this tile. we will need to read BM x K row-block from A(blue) and K x BN column-block from B(green). These values are accessed multiple times, so we need to store them in SMEM for performance.
-
-However, these blocks are too big to store in SMEM. So we store them in chunks of BK size. For each chunk, we can multiply BM x BK and BK x BN matrices and get a BM x BN matrix for output tile. Remember the naive matrix multiplication:
-```c++
-C[i][j] = 0;
-for (int k = 0; k < K; ++k) {
-    C[i][j] += A[i][k] * B[k][j];
-}
-```
-
-As the chunks are in k-dimension, we simply need to sum all these matrices to compute final values of BM x BN output tile. All the values in output tile are stored in registers, so accumulations are easy.
-
-Our H100 matmul kernel will follow this structure of computing output tiles by multiplying smaller chunks of matrices. Simon’s blog goes on further to fully utilize register space by moving parts of chunks from SMEM to registers. We will not go over these details here, as we don’t use them in our kernels.
-
-### Setup
-For rest of the blog, we will consider large matrices of square sizes (M=N=K=4096) with bfloat16 types. bfloat16 is a specialized 16-bit data type used in recent deep learning applications. For our kernel performance, it isn’t any different from regular fp16. Matrices B and C are stored in column-major, while A is stored in row-major. This is a common setup for matmul benchmarks.
-
-We initialize our matrices using a normal distribution with mean = 0 and std_dev = 1. It turns out this is the best distribution for performance measurement. Interested readers can refer to this blog from Horace He for more details.
-
-For measuring flops, we average running time over 8 runs(ignoring the first warmup run). Then FLOPS are calculated by 2 * m * n * k / time.
-
-All benchmarks are run on H100 SXM with CUDA toolkit 12.6, V12.6.68
-
-## What lies in H100
-
-Let’s go over some H100 specifications to understand new characterstics of this GPU.
-H100 comes in two variants: PCIe and SXM. They are very similar, except that the SXM variant is slightly faster. My machine has H100 SXM, which has the following specs:
-
-+ 132 Streaming Multiprocessors(SM)
-+ 1024 threads per SM
-+ 4 Tensor Cores per SM
-+ 80GB High Bandwidth Memory (3.35TB/s)
-+ 256KB combined Shared Memory + L1 cache per SM
-+ 65,536 registers per SM
-+ 50MB L2 Cache shared between all SMs3
-
-![H100 GPU Architecture](h100.png)
-
-Most of these terms are familiar from the previous blog. Compared to previous generations, H100 GPU has more SMs, faster global memory, faster clock speed, more shared memory and larger+faster L2 cache. Matmul kernels use all of these features - so we can expect an old-gen algorithm to naturally perform faster on H100. We indeed see a jump from 21 TFLOPs on A100 → 32 TFLOPs on H100.
-
-We clearly have a long way to get close to cuBLAS (716 TFLOPs). The key lies in a new spec that we haven’t seen before:
-
-### Tensor Core  
-Tensor core is a special hardware unit in GPU which does small matrix-matrix multiplications in a single hardware instruction. This comes in multiple flavors - mma wmma and wgmma instructions.4 In this blog we’ll look at the wgmma instructions which are introduced by Hopper architecture.
-
-Unfortunately, there’s no documentation of these instructions in CUDA C++ guide and we have to look at [PTX](https://docs.nvidia.com/cuda/parallel-thread-execution/#asynchronous-multiply-and-accumulate-instruction-wgmma-mma-async) guide. (yes we’ll have to write these assembly-like instructions in PTX instead of C++). Let’s look at an example instruction:
-```
-wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16
-```
-This executes a matrix-multiply operation C = A*B + C with m=64, n=16 and k=16.
-![TensorCore](imgs/tensorcore.png)
-
-# 中文版
+# 中文翻译
 
 在这篇博客中，我们将逐步实现在最新一代 NVIDIA 硬件 H100 上进行矩阵乘法的 CUDA 内核。
 
@@ -109,11 +22,11 @@ This executes a matrix-multiply operation C = A*B + C with m=64, n=16 and k=16.
 | 3. Tensor core        | 317.6  | 44%                            |
 | 4. Larger tiles       | 423    | 59%                            |
 | 5. Async loads        | 498.2  | 70%                            |
-| 6. Pushing tile size limit | 631.9  | 88%                            |
-| 7. Hiding store latency | 660.1  | 92%                            |
+| 6. Pushing tile size limit | 631.9  | 88%                       |
+| 7. Hiding store latency | 660.1  | 92%                          |
 | 8. Faster Barriers    | 704.9  | 98%                            |
-| 9. Thread Block Clusters | 734.2  | 102%                           |
-| 10. Micro-optimizations | 747.3  | 104%                           |
+| 9. Thread Block Clusters | 734.2  | 102%                        |
+| 10. Micro-optimizations | 747.3  | 104%                         |
 | 11. Async Stores      | 758.5  | 106%                           |
 | 12. Hilbert Curves    | 763.9  | 107%                           |
 
@@ -141,7 +54,7 @@ for (int k = 0; k < K; ++k) {
 ### setup
 在博客的其余部分，我们将考虑使用 bfloat16 类型的方形大矩阵（M=N=K=4096）。bfloat16 是一种专门用于深度学习应用中的16位数据类型。对于我们的内核性能来说，它与常规的 fp16 没有任何不同。矩阵 B 和 C 以列优先顺序存储，而 A 以行优先顺序存储。这是矩阵乘法基准测试的常见设置。
 
-我们使用均值为 0，标准差为 1 的正态分布来初始化矩阵。这被证明是性能测量的最佳分布。感兴趣的读者可以参考 Horace He 的博客获取更多细节。
+我们使用均值为 0，标准差为 1 的正态分布来初始化矩阵。这被证明是性能测量的最佳分布。感兴趣的读者可以参考 Horace He 的[博客](https://www.thonking.ai/p/strangely-matrix-multiplications)获取更多细节。
 
 为了测量每秒浮点运算次数（FLOPS），我们对 8 次运行的执行时间取平均值（忽略第一次预热运行）。然后通过公式`2 * m * n * k / 时间`来计算 FLOPS。
 
@@ -187,10 +100,10 @@ wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16
 
 存储矩阵 C 将需要 64 * 16 = 1024 个寄存器。
 
-需要注意的是，单个 GPU 线程最多只能使用 256 个寄存器 —— 因此张量核心指令需要在一个流式多处理器（SM）中通过 128 个线程来存储矩阵 C！注意，一个 warp 包含 32 个线程，因此 128 个线程将由 4 个 warp 组成。在 Hopper 架构中，这组 4 个 warp 被称为 warp-group（warp 组）。当我们把矩阵 C 分布到一个 warp-group 中时，每个线程需要 1024/128 = 8 个寄存器——这是一个非常合理的数量。需要注意的是，该指令被称为 **wgmma**，代表 **warp-group-matrix-multiply-add**（warp 组矩阵乘加）。
+需要注意的是，单个 GPU 线程最多只能使用 256 个寄存器 —— 因此Tensor Core指令需要在一个流式多处理器（SM）中通过 128 个线程来存储矩阵 C！注意，一个 warp 包含 32 个线程，因此 128 个线程将由 4 个 warp 组成。在 Hopper 架构中，这组 4 个 warp 被称为 warp group（线程束组）。当我们把矩阵 C 分布到一个 warp group 中时，每个线程需要 1024/128 = 8 个寄存器——这是一个非常合理的数量。需要注意的是，该指令被称为 **wgmma**，代表 **warp group-matrix-multiply-add**（线程束组矩阵乘加）。
 
 ### Asynchrony
-注意张量核心指令中的 mma_async 术语。这些指令在每个SM的4个张量核心上异步运行。连续的张量核心指令可以被批处理在一起，然后发送到张量核心，以并行方式运行它们。这对于充分利用所有张量核心至关重要。这些指令的完整PTX代码有点冗长。我们将在附录部分详细介绍。在整个博客中，我们将这样使用它们：
+注意Tensor Core指令中的 mma_async 术语。这些指令在每个SM的4个Tensor Core上异步运行。连续的Tensor Core指令可以被批处理在一起(batched together)，然后发送到Tensor Core，以并行方式运行它们。这对于充分利用所有Tensor Core至关重要。这些指令的完整PTX代码有点冗长。我们将在附录部分详细介绍。在整个博客中，我们将这样使用它们：
 ```c++
 // Wgmma call to multiply SMEM matrices
 // `sA` and `sB` and store them in 
@@ -211,12 +124,12 @@ H100提供了多种不同大小的矩阵乘法指令。摘自[PTX指南](https:/
 ## Kernel 1: Simon’s blog
 Simon的算法最初是为FP32类型设计的。将其适应于bfloat16类型后，我们获得了32 TFLOPs的性能。
 
-需要注意的是，这不是一个公平的比较，因为cuBLAS利用了针对bfloat16类型的张量核心操作，而这些操作在FP32上是不可用的。在博客文章中，Simon声称这可以将性能提高3.5倍，但他未能达到这一目标。我们将从他停止的地方继续前进，并开始使用这些技术。
+需要注意的是，这不是一个公平的比较，因为cuBLAS利用了针对bfloat16类型的Tensor Core操作，而这些操作在FP32上是不可用的。在博客文章中，Simon声称这可以将性能提高3.5倍，但他未能达到这一目标。我们将从他停止的地方继续前进，并开始使用这些技术。
 
 ## Kernel 2: Using Tensor Core instructions
-我们现在准备好编写一个使用张量核心指令计算输出块的简单内核了。这一部分比我预期的要长一些，但它奠定了我们后续内核所需的核心概念。
+我们现在准备好编写一个使用Tensor Core指令计算输出块的简单内核了。这一部分比我预期的要长一些，但它奠定了我们后续内核所需的核心概念。
 
-我们将为每个线程块分配一个输出块，每个线程块将有128个线程协同执行张量核心指令。这与Simon博客中的第5个内核非常相似。我们将简单地用张量核心指令替换块tile的手写矩阵乘法。
+我们将为每个线程块分配一个输出块，每个线程块将有128个线程协同执行Tensor Core指令。这与Simon博客中的第5个内核非常相似。我们将简单地用Tensor Core指令替换块tile的手写矩阵乘法。
 
 让我们使用WGMMA_M=64, WGMMA_N=64, WGMMA_K=16符号来表示wgmma操作的大小。为了简化起见，我们将块大小与wgmma大小匹配，使我们的内核更简单。以下是整体内核结构：
 
@@ -248,27 +161,27 @@ for (int bk_it = 0; bk_it < K / BK; ++bk_it) {
 
 + 我们将来自A和B的对应块加载到共享内存（SMEM）中。
 
-++ 我们使用张量核心指令乘以这些块并将结果存储在寄存器中。
+    + 我们使用Tensor Core指令乘以这些块并将结果存储在寄存器中。
 
-++ 在处理完所有块之后，我们将寄存器中的值写入C的对应块中。
+    + 在处理完所有块之后，我们将寄存器中的值写入C的对应块中。
 
 + 请注意，我们跳过了加载和存储块的代码。让我们先来看看加载部分。
 
-张量核心指令需要共享内存中块的非常具体的布局——这不仅仅是简单的行优先或列优先布局。以下是Nvidia提供的图示：
+Tensor Core指令需要共享内存中块的非常具体的布局——这不仅仅是简单的行优先或列优先布局。以下是Nvidia提供的图示：
 
 ![TensorCore Layout](imgs/tc_layout.png)
 
-这种布局（layout）经过了大量的交错处理（heavily swizzled），过于复杂，无法手动加载。Nvidia实现了交错处理以避免共享内存库冲突。此外，图中的内存布局文档记录不正确。幸运的是，Nvidia提供了一种开箱即用的方法来加载块，而无需担心这些布局问题：这就是张量内存加速器（Tensor Memory Accelerator, TMA）。
+这种布局（layout）经过了大量的交错处理（heavily swizzled），过于复杂，无法手动加载。Nvidia实现了交错处理以避免共享内存库冲突（bank conflict）。此外，图中的内存布局文档记录不正确。幸运的是，Nvidia提供了一种开箱即用的方法来加载块，而无需担心这些布局问题：这就是张量内存加速器（Tensor Memory Accelerator, TMA）。
 
 ### Loads using Tensor Memory Accelerator (TMA)
-TMA是Hopper架构中引入的一种新硬件组件。它是加载多维矩阵块在全局内存（GMEM）和共享内存（SMEM）之间传输的一种更快的方式。TMA实现在一个独立的硬件单元中，这使得它比自定义加载要快得多。TMA加载直接支持张量核心所需的交错模式。
+TMA是Hopper架构中引入的一种新硬件组件。它是使多维矩阵块在全局内存（GMEM）和共享内存（SMEM）之间的一种更快传输的方式。TMA实现在一个独立的硬件单元中，这使得它比自定义加载要快得多。TMA加载直接支持Tensor Core所需的交错模式。
 
 ![TMA](imgs/tma.png)
 
 TMA接受矩阵的分块配置，并能将任何请求的块加载到共享内存（SMEM）中。
 
 与传统的加载方式相比，使用TMA进行加载的一个不同点是它需要由单个线程调用。以前，多个CUDA线程协同工作来加载一块内存。而使用TMA时，单个线程就可以发出TMA调用，所有线程等待该调用完成。下面的例子取自CUDA编程指南，可用于将矩阵A的一个块加载到共享内存中。它使用CUDA屏障（barrier）来等待加载完成：
-```cuda
+```cpp
 // Barrier is used to synchronize threads.
 // It has 2 functions: `arrive` and `wait`.
 // Call to `wait` will be blocked until all threads
@@ -306,13 +219,12 @@ barA.wait(std::move(tokenA));
 ### Storing output tile
 
 输出块的值分布在128个线程的线程块中。可以通过线程ID和寄存器索引计算出对应的全局内存地址映射：
-
+```
 (线程ID, 寄存器索引) → (BM x BN 块中的索引)
-
+```
 一旦我们有了这个映射，就可以将所有寄存器值存储到全局内存（GMEM）中了。这个映射函数并没有什么特别之处，我也不建议读者深入探究它。我们只需要认识到它是一个简单的算术映射，可以在需要时计算出来： 
 
-这段话强调的是，从线程ID和寄存器索引到全局内存地址的映射是基于简单的算术运算实现的，尽管具体细节可能因实现而异，但其核心思想是通过这种映射来有效地管理和存储计算结果。
-```
+```cpp
 float d[WGMMA_N/16][8];
 
 // Index to the output tile in C matrix
@@ -341,17 +253,18 @@ for (int w = 0; w < WGMMA_N; w+=16) {
 }
 ```
 
-### Performance
-我们达到了317 TFLOPs的吞吐量，相比之前内核的32 TFLOPs有了显著的提升。在这一部分中，我们也介绍了一些新特性：张量核心、TMA（Tensor Memory Accelerator）和CUDA屏障。所有这些特性的结合为我们带来了性能上大约10倍的提升！
+**Performance**
+我们达到了317 TFLOPs的吞吐量，相比之前内核的32 TFLOPs有了显著的提升。在这一部分中，我们也介绍了一些新特性：Tensor Core、TMA（Tensor Memory Accelerator）和CUDA屏障。所有这些特性的结合为我们带来了性能上大约10倍的提升！
 
-确实，张量核心蕴含了巨大的计算能力。需要注意的是，A6000 GPU也配备了张量核心，但不使用它们也能达到92%的吞吐量。然而，对于H100来说，若要实现高吞吐量，则必须使用张量核心。
+确实，Tensor Core蕴含了巨大的计算能力。需要注意的是，A6000 GPU也配备了Tensor Core，但不使用它们也能达到92%的吞吐量。然而，对于H100来说，若要实现高吞吐量，则必须使用Tensor Core。
 
 在接下来的部分中，我们将继续利用这些特性以及更多H100的新特性来进一步优化我们的内核 :)
 
 ## Kernel 3: Handling larger output tiles
-我们之前将块大小设置为与张量核心指令相同的大小。然而，也可以使用更大的BM和BN值。我们只需要像以前做过的那样，将这个矩阵乘法分解成更小的矩阵乘法。我们只需在M、N、K维度上循环，并执行一个大小为[BM/WGMMA_M, BK/WGMMA_K] * [BK/WGMMA_K, BN/WGMMA_N]的常规矩阵乘法：
+我们之前将块大小设置为与Tensor Core指令相同的大小。然而，也可以使用更大的BM和BN值。我们只需要像以前做过的那样，将这个矩阵乘法分解成更小的矩阵乘法。我们只需在M、N、K维度上循环，并执行一个大小为`[BM/WGMMA_M, BK/WGMMA_K] * [BK/WGMMA_K, BN/WGMMA_N]`的常规矩阵乘法：
+
+```cpp
 float d[BM/WGMMA_M][BN/WGMMA_N][WGMMA_N/2];
-```cuda
 // ...
 
 // WGMMAs calls for [BM, BK] x [BK, BN].
@@ -369,16 +282,16 @@ for (int m_it = 0; m_it < BM/WGMMA_M; ++m_it) {
 ```
 
 ### Performance
-这达到了423 TFLOPs的性能，使用了BM=128, BN=128, BK=64以及m64n128k16 wgmma指令。需要注意的是，张量核心为不同n值提供了一系列指令。通常最好是使用可用的最大指令，并设置BN = WGMMA_N。
+这达到了423 TFLOPs的性能，使用了BM=128, BN=128, BK=64以及m64n128k16 wgmma指令。需要注意的是，Tensor Core为不同n值提供了一系列指令。通常最好是使用可用的最大指令，并设置BN = WGMMA_N。
 
 
 ## Profiling
-我们的内核在其生命周期内执行三项基本操作：加载、张量核心操作和存储。加载和张量核心操作在k维度上循环进行。一旦计算完成，我们将所有值存储到输出矩阵中：
+我们的内核在其生命周期内执行三项基本操作：加载、Tensor Core操作和存储。加载和Tensor Core操作在k维度上循环进行。一旦计算完成，我们将所有值存储到输出矩阵中：
 
 ![load compute and store](imgs/load_tc_store.png)
 
 这一可视化对于揭示进一步的优化至关重要。首先，让我们也对可视化进行量化，测量每个加载、计算和存储阶段所花费的时间。这是通过GPU线程消耗的时钟周期数来衡量的：
-```cuda
+```cpp
 int sumLoad = 0, cntLoad = 0;
 clock_t start = clock();
 // load operation
@@ -386,7 +299,7 @@ sumLoad += clock() - start;
 ++cntLoad;
 ```
 一旦我们获得了所有操作所消耗的时间，我们便可以在内核结束时将这些信息存储到一个全局数组中：
-```
+```cpp
 if (threadIdx.x == 0) {
     // We store 2 values in dbg array
     // for each thread block
@@ -397,26 +310,26 @@ if (threadIdx.x == 0) {
 一旦内核运行结束，我们将对所有线程块的加载时间进行平均。需要注意的是，对于我们的使用场景而言，存储每个线程块中一个线程的信息已足够。以下是我们发现的结果：
 ```
 加载时间：1415  
-张量核心操作时间：703  
+Tensor Core操作时间：703  
 存储时间：4572  
 ```
-我们可以看到，张量核心操作的速度是加载操作的2倍。存储操作的速度慢了6.4倍，但它只运行一次，而加载+张量核心的循环则运行了128次。这些数值会随着不同分块大小的变化而变化，但通过量化它们，我们可以更好地了解实际情况。
+我们可以看到，Tensor Core操作的速度是加载操作的2倍。存储操作的速度慢了6.4倍，但它只运行一次，而加载+Tensor Core的循环则运行了128次。这些数值会随着不同分块大小的变化而变化，但通过量化它们，我们可以更好地了解实际情况。
 
 
 ## Kernel 4: Hiding load latencies
-有趣的是，如果我们能够并行运行加载操作和张量核心操作，就有可能隐藏加载延迟。
+有趣的是，如果我们能够并行运行加载操作和Tensor Core操作，就有可能隐藏加载延迟。
 
-这可以被视为一个生产者-消费者问题。我们运行紧密循环的生产者（加载）和消费者（张量核心）。与其顺序执行它们，不如将它们解耦并并行运行。
+这可以被视为一个生产者-消费者问题。我们运行紧密循环的生产者（加载）和消费者（Tensor Core）。与其顺序执行它们，不如将它们解耦然后并行运行。
 
 ![producer and comsumer](imgs/producer-consumer.png)
 
 生产者将不断加载数据块并将其放入队列中。消费者则会在数据到达时不断从队列中取出并进行处理。如果生产者速度足够快，队列还可以存储多个数据项。这样一来，生产者和消费者都不会受到彼此延迟的影响。
 
-为了实现这一点，我们将使用CUDA编程指南中的[Warp Specialization](https://docs.nvidia.com/cuda/cuda-c-programming-guide/#spatial-partitioning-also-known-as-warp-specialization)技术。这会在一个线程块中启动两个线程束组（warpgroup），一个线程束组充当生产者，另一个充当消费者。我们将使用屏障（barriers）和循环缓冲区来实现共享队列。
+为了实现这一点，我们将使用CUDA编程指南中的[Warp Specialization](https://docs.nvidia.com/cuda/cuda-c-programming-guide/#spatial-partitioning-also-known-as-warp-specialization)技术。这会在一个线程块中启动两个线程束组（warp group），一个线程束组充当生产者，另一个充当消费者。我们将使用屏障（barriers）和循环缓冲区来实现共享队列。
 
 让我们初始化我们的数据结构：
 
-```
+```cpp
 // Barriers for synchronization
 __shared__ barrier full[QSIZE], empty[QSIZE];
 // buffers to store QSIZE chunks from A and B matrices
@@ -434,7 +347,7 @@ __syncthreads();
 ```
 
 生产者将以循环的方式从索引0开始，不断将数据块加载到共享缓冲区中。在加载数据块之前，它会调用`empty[i].wait()`来检查共享缓冲区中的索引是否已准备好被填充。填充完成后，它会调用`full[i].arrive()`，向消费者发出信号，表明该索引已准备好被消费。
-
+```cpp
 // Producer thread synchronization
 if (tid == 0) {
     int idx = 0;
@@ -449,9 +362,9 @@ if (tid == 0) {
         cuda::device::barrier_arrive_tx(full[idx], 1, (BK*BN + BK*BM)*sizeof(bf16));
     }
 }
-
-类似地，消费者会调用 `full[i].wait()` 来等待数据块被加载到共享缓冲区的指定索引位置。在消费完数据后，它会通过调用 `empty[i].arrive()` 向生产者发出信号。需要注意的是，我们在初始化屏障时，会让生产者认为共享缓冲区在最初是空的。
 ```
+类似地，消费者会调用 `full[i].wait()` 来等待数据块被加载到共享缓冲区的指定索引位置。在消费完数据后，它会通过调用 `empty[i].arrive()` 向生产者发出信号。需要注意的是，我们在初始化屏障时，会让生产者认为共享缓冲区在最初是空的。
+```cpp
 // Consumer warpgroup synchronization
 // Initially, mark all buffer positions as empty
 for (int i = 0; i < QSIZE; ++i) {
@@ -474,7 +387,7 @@ for (int bk_it = 0; bk_it < num_blocks_k; ++bk_it, idx = (idx + 1) % QSIZE) {
 这是一个具有共享缓冲区大小为2的流程图。我们展示了每次与生产者/消费者交互后队列的状态。请注意，生产者和消费者并行运行，它们的速度可能不相同，如本示例所示：
 ![producer and comsumer data flow](imgs/producer_consumer_flow_diagram.png)
 
-### 性能
+**性能**
 在使用128 x 128的块大小和QSIZE=5的情况下，这达到了498 TFLOPs的性能。
 
 ## Kernel 5: Pushing Tile size limit
@@ -484,7 +397,9 @@ for (int bk_it = 0; bk_it < num_blocks_k; ++bk_it, idx = (idx + 1) % QSIZE) {
 更大块大小的限制因素是：SMEM（共享内存）大小和寄存器大小。让我们尝试增加块大小，看看会发生什么：
 
 ```
-ptxas info : (C7511) Potential Performance Loss: wgmma.mma_async instructions are serialized due to insufficient register resources for the wgmma pipeline in the function 
+ptxas info : (C7511) Potential Performance Loss: 
+wgmma.mma_async instructions are serialized due to insufficient register resources for the wgmma pipeline 
+in the function 
 
 '_ZN2M413matmulKernel4ILi128ELi256ELi64ELi256ELi3ELb0EEEviiiP13__nv_bfloat16PK14CUtensorMap_stS5_Pi' 
 
@@ -493,11 +408,11 @@ Performance: 123 TFLOPs
 
 我们看到一个编译器警告，提示“寄存器资源不足”，并且性能下降了5倍。输出块在该线程块中使用了128 x 256 = 32768个寄存器，这仅占总寄存器使用量的50%。这为内核中用于存储变量的其他寄存器留下了足够的空间。显然，这不是问题所在。让我们来看看每个线程的寄存器使用情况：
 
-对于128 x 256的块大小，我们将在由128个线程组成的warp-group中需要256个输出寄存器。256已经是H100上一个线程可以拥有的最大寄存器数量限制。除此之外，内核还将使用更多的寄存器来存储变量。当一个线程达到寄存器使用的限制时，它会在不需要这些寄存器时将一些寄存器存储到内存中，并在之后需要时再加载回来。这被称为寄存器溢出（register spilling），会显著减慢我们的内核运行速度。在我们的情况下，由于张量核心操作之间发生寄存器溢出，导致这些操作被序列化执行而无法批量处理。
+对于128 x 256的块大小，我们将在由128个线程组成的warp group中需要256个输出寄存器。256已经是H100上一个线程可以拥有的最大寄存器数量限制。除此之外，内核还将使用更多的寄存器来存储变量。当一个线程达到寄存器使用的限制时，它会在不需要这些寄存器时将一些寄存器存储到内存中，并在之后需要时再加载回来。这被称为寄存器溢出（register spilling），会显著减慢我们的内核运行速度。在我们的情况下，由于Tensor Core操作之间发生寄存器溢出，导致这些操作被序列化执行而无法批量处理。
 
 ### Using 2 consumer warpgroups
 
-我们知道每个线程的寄存器使用量达到了上限，但整个流式多处理器（SM）的寄存器总量并未达到极限。解决这个问题的方法很简单，只需使用更多的线程！我们将使用两个线程束组（warpgroup）协作完成 `wgmma` 操作。在加载数据块后，我们将数据块分割成两个 64 x 256 的小块，然后由两个线程束组分别计算每个小块的输出结果。这样一来，每个线程的寄存器使用量将减半，而整体的寄存器使用量保持不变。
+我们知道每个线程的寄存器使用量达到了上限，但整个流式多处理器（SM）的寄存器总量并未达到极限。解决这个问题的方法很简单，只需使用更多的线程！我们将使用两个线程束组（warp group）协作完成 `wgmma` 操作。在加载数据块后，我们将数据块分割成两个 64 x 256 的小块，然后由两个线程束组分别计算每个小块的输出结果。这样一来，每个线程的寄存器使用量将减半，而整体的寄存器使用量保持不变。
 
 ![Using 2 consumer warpgroups](imgs/2_consumer_warpgroups.png)
 
@@ -519,7 +434,7 @@ if (threadIdx.x == 0) {
 ### Performance
 这使得我们的性能显著提升至 610 TFLOPs。更大的分块大小也增加了共享内存（SMEM）的需求，迫使我们将 `QSIZE` 从 5 减少到 3。尽管如此，我们仍然看到了整体性能的提升。
 
-性能分析显示，每个线程使用了 168 个寄存器。一个包含 3 个线程束组的线程块中，寄存器总使用量为 64512，略低于 GPU 的 65536 寄存器限制。需要注意的是，虽然消费者线程束组需要较高的寄存器使用量，但生产者线程并不需要使用这么多寄存器，因为它们不执行张量核心操作。通常，NVIDIA 编译器会为每个线程分配相同数量的寄存器。然而，Hopper 架构允许我们通过 PTX 指定每个线程束组的每线程寄存器使用量：
+性能分析显示，每个线程使用了 168 个寄存器。一个包含 3 个线程束组的线程块中，寄存器总使用量为 64512，略低于 GPU 的 65536 寄存器限制。需要注意的是，虽然消费者线程束组需要较高的寄存器使用量，但生产者线程并不需要使用这么多寄存器，因为它们不执行Tensor Core操作。通常，NVIDIA 编译器会为每个线程分配相同数量的寄存器。然而，Hopper 架构允许我们通过 PTX 指定每个线程束组的每线程寄存器使用量：
 ```
 // Decrease per-thread register usage to 24
 asm volatile("setmaxnreg.dec.sync.aligned.u32 24;\n");
@@ -537,7 +452,7 @@ asm volatile("setmaxnreg.inc.sync.aligned.u32 240;\n");
 通过分离生产者和消费者，我们成功地隐藏了加载延迟。接下来，让我们看看如何隐藏存储延迟。
 ![Hiding store latencies](imgs/hiding_store_latencies.png)
 
-在流式多处理器（SM）的生命周期中，它会处理多个输出块。对于第一个输出块，我们看到加载和张量核心操作是并行化的。在结束时，我们将所有计算值存储到C矩阵。在此期间，我们还可以开始为下一个输出块加载数据块。需要注意的是，存储和加载操作不会使用任何共享资源。加载操作将数据存储到共享内存（SMEM），而存储操作则是从寄存器内存（RMEM）到全局内存（GMEM）。
+在流式多处理器（SM）的生命周期中，它会处理多个输出块。对于第一个输出块，我们看到加载和Tensor Core操作是并行化的。在结束时，我们将所有计算值存储到C矩阵。在此期间，我们还可以开始为下一个输出块加载数据块。需要注意的是，存储和加载操作不会使用任何共享资源。加载操作将数据存储到共享内存（SMEM），而存储操作则是从寄存器内存（RMEM）到全局内存（GMEM）。
 
 根据我们的性能分析，大约需要 4572 个时钟周期将值存储到GMEM。如果我们在这段时间内开始为下一个线程块加载数据块，可以加载 `4572 / 1415 = 3.2` 个数据块。这意味着，下一个线程块的消费者可以在当前线程块完成后立即开始运行！
 
@@ -551,7 +466,6 @@ kernel<<<NUM_SM, NUM_THREADS, sMemSize>>>(...);
 
 现在，我们需要决定哪些块被分配到哪个SM（流式多处理器）。之前，我们为每个线程块分配了1个块，并让GPU在不同的SM上调度这些块。现在，我们需要自己来进行这种调度。让我们遵循一种简单的调度逻辑，即把连续的输出块分配给一个SM： 
 
-这段话表明了在GPU编程中，当涉及到更细致的控制时，手动进行任务或数据块到SM的分配变得必要。原先自动由GPU处理的调度任务现在需要开发者自行决定，以达到优化性能等目的。文中提到的方法是将连续的输出块分配给同一个SM，这是一种简单直接的策略，可能有助于提高数据重用性和减少通信开销。
 ![Simple scheduling logic](imgs/simple_scheduling_logic.png)
 
 我们不需要太多的额外逻辑来重叠处理不同块之间的存储和加载。当处理一个新的块时，我们将重用屏障和共享队列，而不是重新初始化它们。一旦生产者完成了为一个块加载数据块，它将立即开始为下一个块加载数据。消费者也会知道它们何时完成了当前块的处理，并可以从共享队列中下一个位置开始读取下一个块的数据。
@@ -619,7 +533,7 @@ phase ^= 1;
 
 + 阶段变量：我们需要手动跟踪阶段变量，该变量表示我们对屏障调用wait的次数的奇偶性。阶段变量没有其他特殊意义。底层API要求我们手动跟踪这个变量并在API中传递它。这是一个抽象泄漏，可能出于性能考虑是必需的。
 
-++ 它就像是用之前的值重新初始化的一样。当我们向共享队列加载数百个数据块时，一个屏障通常会被重复使用数百次。
+    + 它就像是用之前的值重新初始化的一样。当我们向共享队列加载数百个数据块时，一个屏障通常会被重复使用数百次。
 
 + 令牌：另一个不同点在于，此API在arrive和wait调用中不使用任何令牌。这使得实现更加简洁，并允许我们进一步优化同步操作。这意味着并不是所有执行wait的线程都需要先调用arrive。我们可以将令牌同步的数量从257减少到3（每个生产者和消费者一个）。减少同步数量可以使我们的代码运行得更快。
 
@@ -682,7 +596,7 @@ cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes
 
 + 重新排序存储：
 
-++ 我们将几个寄存器的值写入GMEM（全局内存）。我们可以通过某种方式对它们进行排序，使得连续的写操作映射到邻近的内存位置。这可以带来稍微更好的性能。这是我们存储逻辑的相关部分： 
+    + 我们将几个寄存器的值写入GMEM（全局内存）。我们可以通过某种方式对它们进行排序，使得连续的写操作映射到邻近的内存位置。这可以带来稍微更好的性能。这是我们存储逻辑的相关部分： 
 
 （由于没有具体的代码提供，这里省略了实际的代码部分。如果有具体的代码示例，可以进一步翻译和解释其中的具体优化措施是如何实现的。）
 
@@ -711,7 +625,7 @@ ST(row, col+9, d[w/16][5]);
 
 + 跳过L1/L2缓存进行写操作：
 
-++ 我们可以使用缓存提示来直接将值存储到GMEM（全局内存），而跳过L1/L2缓存，从而为矩阵A和B释放出稍多的空间。这里可以使用CUDA提供的`__stwt()`方法实现这一目标：
+    + 我们可以使用缓存提示来直接将值存储到GMEM（全局内存），而跳过L1/L2缓存，从而为矩阵A和B释放出稍多的空间。这里可以使用CUDA提供的`__stwt()`方法实现这一目标：
 
 ```cpp
 // 示例代码，展示如何使用__stwt()方法
@@ -720,13 +634,13 @@ __stwt((void*)&block_C[index], value);
 
 + 跳过重置寄存器为0：
 
-++ 记住，张量核心操作是累加值的，因此在处理不同的tiles之间我们需要将其寄存器重置为0。
+    + 记住，Tensor Core操作是累加值的，因此在处理不同的tiles之间我们需要将其寄存器重置为0。
 ```
 memset(d, 0, sizeof(d));
 ```
-++ 如果我们深入研究张量核心的规格，会发现有一个标志可以控制张量核心操作是否执行累加。这可以在C = A*B和C = A*B+C这两种操作之间切换张量核心的操作方式。
+    + 如果我们深入研究Tensor Core的规格，会发现有一个标志可以控制Tensor Core操作是否执行累加。这可以在C = A*B和C = A*B+C这两种操作之间切换Tensor Core的操作方式。
 
-++ 我们可以在首次对一个输出tile使用张量核心指令时设置这个标志。这帮助我们在每次处理输出tile时避免了将寄存器重置为0。
+    + 我们可以在首次对一个输出tile使用Tensor Core指令时设置这个标志。这帮助我们在每次处理输出tile时避免了将寄存器重置为0。
 
 **性能**
 这些优化措施共同作用，帮助我们将性能从734 TFLOPs提升到了747 TFLOPs。虽然我们开始看到优化带来的收益递减，但这并没有阻止我们继续前进。
@@ -793,8 +707,8 @@ if (threadIdx.x == 128) {
 ## Appendix
 我们将简要回顾一些之前为了避免冗长而未详细说明的细节。
 
-张量核心操作
-以下是m64n16k16张量核心操作的PTX实现：
+Tensor Core操作
+以下是m64n16k16Tensor Core操作的PTX实现：
 
 ```
 asm volatile(
@@ -811,12 +725,12 @@ asm volatile(
 它接收共享内存描述符，其中A和B被存储，以及输出被存储的寄存器。此操作每线程使用8个寄存器。更大的指令需要更多作为参数的寄存器。
 
 WGMMA操作的批处理
-由于WGMMA操作在每个SM上的4个张量核心上异步执行，我们可以批量处理多个张量调用并将它们并行执行：
+由于WGMMA操作在每个SM上的4个Tensor Core上异步执行，我们可以批量处理多个张量调用并将它们并行执行：
 
 1. H100是最新一代“公开可用”的GPU架构，名为Hopper。Blackwell是它的继任者，但目前在任何在线提供商上都不可用。
 
-2. Simon的算法仅达到了4%的性能，因为它没有使用张量核心。Simon在他的博客中提到这一点，并指出使用张量核心可以将性能提升3.5倍。然而，即便如此，仍需大幅改进才能赶上cuBLAS的性能。
+2. Simon的算法仅达到了4%的性能，因为它没有使用Tensor Core。Simon在他的博客中提到这一点，并指出使用Tensor Core可以将性能提升3.5倍。然而，即便如此，仍需大幅改进才能赶上cuBLAS的性能。
 
 3. L2缓存被划分为两个部分，SM从“较近”的分区读取数据。如果不同SM需要相同的数据，该数据会被复制到多个分区中。这实际上使得L2缓存的总大小为25MB。有一个很好的视频解释了这一点。
 
-4. mma、wmma和wgmma指令是使用张量核心的不同方式。mma代表由一个线程执行的矩阵乘加指令。wmma是指由warp中的32个线程协同执行的mma指令。wgmma则对warp组中的4个warp执行同样的操作。需要注意的是，mma和wmma指令有CUDA API支持，但是wgmma需要我们编写PTX代码。
+4. mma、wmma和wgmma指令是使用Tensor Core的不同方式。mma代表由一个线程执行的矩阵乘加指令。wmma是指由warp中的32个线程协同执行的mma指令。wgmma则对warp组中的4个warp执行同样的操作。需要注意的是，mma和wmma指令有CUDA API支持，但是wgmma需要我们编写PTX代码。
