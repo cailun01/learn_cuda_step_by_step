@@ -10,3 +10,6 @@
 [submodule "third-party/cudacodes"]
 	path = third-party/cudacodes
 	url = https://github.com/Maharshi-Pandya/cudacodes
+[submodule "third-party/cutlass-kernels"]
+	path = third-party/cutlass-kernels
+	url = https://github.com/ColfaxResearch/cutlass-kernels
