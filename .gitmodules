@@ -13,3 +13,6 @@
 [submodule "third-party/cutlass-kernels"]
 	path = third-party/cutlass-kernels
 	url = https://github.com/ColfaxResearch/cutlass-kernels
+[submodule "third-party/Cute-Learning"]
+	path = third-party/Cute-Learning
+	url = https://github.com/DD-DuDa/Cute-Learning
