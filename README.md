@@ -10,4 +10,14 @@
 
 
 # 应对
-把能找到的CUDA代码、文章、文献全都汇总到一起，结合AI的解释学习。
+把能找到的CUDA代码、文章、文献全都汇总到一起，结合AI的解释学习CUDA。遇到不会的概念，通过全局搜索寻找代码和解释。
+
+# 项目汇总
+| 项目                | 文献 | 作者账号（知乎、X、微信公众号）|
+|-----------------------|--------|--------------------------------|
+|[cudacodes](./third-party/cudacodes/softmax/README.md)|[Learning CUDA by optimizing softmax: A worklog](https://maharshi.bearblog.dev/optimizing-softmax-cuda/)|[mrsiipa](https://x.com/mrsiipa)|
+|[cfx-article-src](./third-party/cfx-article-src/README.md)|[colfax_research](./notes/colfax_research/README.md)|[colfaxintl](https://x.com/colfaxintl)|
+|[Cute-Learning](third-party/Cute-Learning/README.md)||[水木皇工仔](https://www.zhihu.com/people/shui-mu-huang-gong-zi)|
+|[cutlass-kernels](third-party/cutlass-kernels/README.md)||[colfaxintl](https://x.com/colfaxintl)|
+|[fast.cu](third-party/fast.cu/README.md)|[Outperforming cuBLAS on H100: a Worklog](notes/outperforming-cublas-on-h100-a-worklog/README.md)|[Pranjal Shankhdhar](https://www.linkedin.com/in/pranjal-shankhdhar-380461112)|
+|[SGEMM_CUDA](third-party/SGEMM_CUDA/README.md)|[How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance: a Worklog](https://siboehm.com/articles/22/CUDA-MMM)||
