@@ -648,11 +648,142 @@ phase ^= 1;
 
 ## Kernel 8: Thread Block Clusters
 
+集群是Hopper架构的一个新特性，它可以将跨多个SM并发运行的多个线程块进行分组。一个集群中的多个SM可以同步，并协同地获取和交换数据。
+
+要使用这一特性，我们需要在内核函数定义中声明它：
+```
+// This launches a kernel with 2 SMs in each cluster.
+
+__global__ void  __cluster_dims__(2, 1, 1) kernel(...) {
+  // ... kernel code
+}
+```
+
+**TMA多播**
+一个集群中的多个SM可以使用TMA多播操作加载相同的tile。这比从L2缓存中两次加载tile更快。附近的tiles从输入矩阵中读取相同的块，使得这一特性非常有用。
+![tma multicast](imgs/tma_multicast.png)
+
+上图展示了当2个垂直连续的tiles在同一个集群的不同SM上运行时的情况。它们需要从A中加载2个不同的块，但从B中加载相同的块。这个来自B的块可以被多播到集群中的SM。TMA支持这一功能。
+
+TMA多播操作是一个PTX指令。和其他情况一样，这并不复杂，但CUDA中缺乏一个封装函数。
+```
+cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes.multicast::cluster
+```
+为了使用这一点，我们还需要同步集群中不同SM之间的屏障。通过在arrive函数中添加cluster关键字，PTX屏障提供了这一功能。我们在GitHub代码中为这两种方法都提供了封装。
+
+性能
+这使我们达到了734 TFLOPs。我们现在略微超过了cuBLAS的性能，达到了cuBLAS性能的102%。
+
+需要注意的是，可以通过不同的方式对集群进行分组（水平tiles），甚至可以使用大小为4的集群，将2x2的tiles组合在一起。我们的实现支持所有集群形状，但我们发现2个tiles的垂直分组是最快的。这补偿了我们不均匀的tile大小（128 x 256）。使用更大的集群尺寸要慢得多，可能是由于SM间同步的成本较高。
+
 ## Kernel 9: Micro-optimizations
+
+这个内核包含了一系列的小优化。
+
++ 重新排序存储：
+
+++ 我们将几个寄存器的值写入GMEM（全局内存）。我们可以通过某种方式对它们进行排序，使得连续的写操作映射到邻近的内存位置。这可以带来稍微更好的性能。这是我们存储逻辑的相关部分： 
+
+（由于没有具体的代码提供，这里省略了实际的代码部分。如果有具体的代码示例，可以进一步翻译和解释其中的具体优化措施是如何实现的。）
+
+```
+#define ST(i, j, v) block_C[(j)*M + i + offset] = v;
+
+// Store register values in a different order.
+// We group stores by destination column.
+// Note that C is column-major, resulting in nearby
+// stores for nearby instructions.
+
+ST(row+8, col, d[w/16][2]);
+ST(row, col, d[w/16][0]);
+
+ST(row+8, col+1, d[w/16][3]);
+ST(row, col+1, d[w/16][1]);
+
+ST(row+8, col+8, d[w/16][6]);
+ST(row, col+8, d[w/16][4]);
+
+ST(row+8, col+9, d[w/16][7]);
+ST(row, col+9, d[w/16][5]);
+
+#undef ST
+```
+
++ 跳过L1/L2缓存进行写操作：
+
+++ 我们可以使用缓存提示来直接将值存储到GMEM（全局内存），而跳过L1/L2缓存，从而为矩阵A和B释放出稍多的空间。这里可以使用CUDA提供的`__stwt()`方法实现这一目标：
+
+```cpp
+// 示例代码，展示如何使用__stwt()方法
+__stwt((void*)&block_C[index], value);
+```
+
++ 跳过重置寄存器为0：
+
+++ 记住，张量核心操作是累加值的，因此在处理不同的tiles之间我们需要将其寄存器重置为0。
+```
+memset(d, 0, sizeof(d));
+```
+++ 如果我们深入研究张量核心的规格，会发现有一个标志可以控制张量核心操作是否执行累加。这可以在C = A*B和C = A*B+C这两种操作之间切换张量核心的操作方式。
+
+++ 我们可以在首次对一个输出tile使用张量核心指令时设置这个标志。这帮助我们在每次处理输出tile时避免了将寄存器重置为0。
+
+**性能**
+这些优化措施共同作用，帮助我们将性能从734 TFLOPs提升到了747 TFLOPs。虽然我们开始看到优化带来的收益递减，但这并没有阻止我们继续前进。
+
 
 ## Kernel 10: Async Stores
 
+我们花费了一些时间优化存储操作的性能，但还有另一种方法可以达到类似的效果。我们可以将寄存器值存储到共享内存（SMEM）中，并使用TMA（Tensor Memory Access）异步地将这些值存储到全局内存（GMEM）中！
+
+唯一需要注意的是，这样做会留下较少的共享内存空间供我们的共享队列使用。很难确定这是否更好，所以我们不妨尝试这种方法，看看结果如何！
+
+```cpp
+// SMEM variables
+__shared__ bf16 sA[QSIZE * BM*BK];
+__shared__ bf16 sB[QSIZE * BK*BN];
+__shared__ bf16 sC[BN*BM];
+
+// ... <Consumer logic: Load + Tensor Core> ...
+
+// Wait for any pending TMA store operation.
+asm volatile("cp.async.bulk.wait_group 0;");
+
+// ... <Store logic, storing to sC instead of C> ...
+
+// Wait for 256 threads to arrive here.
+// This means all writes to sC have finished.
+asm volatile("bar.sync 1, 256;\n");
+// Issue TMA store for output tile from one of the consumer threads:
+if (threadIdx.x == 128) {
+    store_async(&tensorMapC, &sC[0], num_block_m*BLOCK_M, num_block_n*BLOCK_N);
+    asm volatile("cp.async.bulk.commit_group;");
+}
+```
+
+这段代码定义了共享内存变量，并通过Tensor Memory Access（TMA）异步地将计算结果存储到全局内存中。首先，它等待所有待处理的TMA存储操作完成，然后使用`bar.sync`指令确保所有线程都到达这一点，这意味着对`sC`的所有写操作已经完成。最后，从一个消费者线程发出TMA存储指令，将输出tile存储到全局内存中。
+
+**性能**
+
+这一改进使我们达到了758 TFLOPs，又提高了2%。在这一点上，我们已经快要没有更多的优化想法了，所以接下来让我们引入一些更强大的优化手段。
+
+
 ## Kernel 11: Hilbert Curves
+
+让我们重新审视下面图中关于SM上输出tiles的调度。我们同时将相同颜色的tiles调度到SM上。这次我们按照tiles在SM上运行的顺序对它们进行编号。需要注意的是，我们并不会明确地等待所有SM处理完它们被分配的tiles之后才调度下一组tiles。因为我们假设各个SM处理tiles所需的时间大致相同，所以这个过程是自然而然发生的。
+![scheduling_of_output_time](imgs/scheduling_of_output_times.png)
+
+注意，虽然我们在同一tile组内看到了大量的L2缓存命中，但我们的调度在tile组之间并不是最优的。我们按照顺序运行tiles：蓝色、绿色、灰色、红色。绿色（#2）和灰色（#3）tiles不会共享来自A/B的任何相同块。我们可以通过交换下面的红色和灰色tiles的顺序来解决这个问题：
+
+![scheduling_of_output_time](imgs/swap_scheduling.png)
+图：交换了#3和#4的tile顺序
+
+对于大型矩阵实现这一点可能会非常复杂。幸运的是，以空间顺序填充矩阵是一个经过深入研究的问题——而答案就是希尔伯特曲线。
+
+希尔伯特曲线是一种空间填充曲线，它覆盖矩阵的所有单元格，同时确保访问“邻近”的单元格。如果我们取其任意一段，我们会发现所有被覆盖的单元格在空间上都是接近的。这为我们提供了一种新的调度算法。在[M/BM, N/BN]矩阵上创建一条希尔伯特曲线，并使用此顺序调度tiles。连续的tiles将被同时调度。
+
+下面是希尔伯特曲线在一个8x8矩阵上的演示。它从左上角开始，到右上角结束。希尔伯特曲线确保了在遍历过程中尽可能地访问邻近的元素，从而优化了内存访问模式，减少了缓存未命中的情况，提高了整体性能。
+
 
 ## Conclusion
 ### TFLOPs vs matrix size
@@ -660,3 +791,32 @@ phase ^= 1;
 ### Resources
 
 ## Appendix
+我们将简要回顾一些之前为了避免冗长而未详细说明的细节。
+
+张量核心操作
+以下是m64n16k16张量核心操作的PTX实现：
+
+```
+asm volatile(
+    "{\n"
+    "wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16 "
+    "{%0,  %1,  %2,  %3,  %4,  %5,  %6,  %7},  "
+    " %8, %9, 1, 1, 1, 0, 0;\n"
+    "}\n"
+    : "+f"(reg_C[0]), "+f"(reg_C[1]), "+f"(reg_C[2]), "+f"(reg_C[3]),
+      "+f"(reg_C[4]), "+f"(reg_C[5]), "+f"(reg_C[6]), "+f"(reg_C[7])
+    : "l"(smem_a), "l"(smem_b));
+```
+
+它接收共享内存描述符，其中A和B被存储，以及输出被存储的寄存器。此操作每线程使用8个寄存器。更大的指令需要更多作为参数的寄存器。
+
+WGMMA操作的批处理
+由于WGMMA操作在每个SM上的4个张量核心上异步执行，我们可以批量处理多个张量调用并将它们并行执行：
+
+1. H100是最新一代“公开可用”的GPU架构，名为Hopper。Blackwell是它的继任者，但目前在任何在线提供商上都不可用。
+
+2. Simon的算法仅达到了4%的性能，因为它没有使用张量核心。Simon在他的博客中提到这一点，并指出使用张量核心可以将性能提升3.5倍。然而，即便如此，仍需大幅改进才能赶上cuBLAS的性能。
+
+3. L2缓存被划分为两个部分，SM从“较近”的分区读取数据。如果不同SM需要相同的数据，该数据会被复制到多个分区中。这实际上使得L2缓存的总大小为25MB。有一个很好的视频解释了这一点。
+
+4. mma、wmma和wgmma指令是使用张量核心的不同方式。mma代表由一个线程执行的矩阵乘加指令。wmma是指由warp中的32个线程协同执行的mma指令。wgmma则对warp组中的4个warp执行同样的操作。需要注意的是，mma和wmma指令有CUDA API支持，但是wgmma需要我们编写PTX代码。
