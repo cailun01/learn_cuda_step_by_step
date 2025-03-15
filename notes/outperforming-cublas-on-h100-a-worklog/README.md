@@ -90,7 +90,7 @@ Unfortunately, there’s no documentation of these instructions in CUDA C++ guid
 wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16
 ```
 This executes a matrix-multiply operation C = A*B + C with m=64, n=16 and k=16.
-![TensorCore](tensorcore.png)
+![TensorCore](imgs/tensorcore.png)
 
 # 中文版
 
@@ -121,7 +121,7 @@ This executes a matrix-multiply operation C = A*B + C with m=64, n=16 and k=16.
 
 ## Quick recap from Simon’s blog
 让我们回顾一下 Simon 所涵盖的矩阵乘法算法的基本结构。我们计算 C[m, n] = A[m, k] x B[k, n]，如下图所示：  
-![Basic structure of matrix multiplication](basic-structure-of-matrix-multiplication.png)
+![Basic structure of matrix multiplication](imgs/basic-structure-of-matrix-multiplication.png)
 
 我们将大型矩阵乘法分解为计算几个输出块。每个块的大小为 BM x BN——这代表了输出矩阵 C 的一部分。我们分配一个线程块来计算这个块——该块最多有 1024 个线程协同工作。
 
@@ -159,7 +159,7 @@ H100 有两种版本：PCIe 和 SXM。它们非常相似，除了 SXM 版本稍�
 - 每个 SM 有 65,536 个寄存器
 - 50MB L2 缓存，由所有 SM 共享
 
-![H100 GPU Architecture](h100.png)
+![H100 GPU Architecture](imgs/h100.png)
 
 这些术语大多数来自之前的博客。与前几代产品相比，H100 GPU 拥有更多的 SM、更快的全局内存、更高的时钟速度、更多的共享内存以及更大且更快的 L2 缓存。矩阵乘法内核使用了所有这些特性——因此我们可以预计，旧一代的算法在 H100 上自然会运行得更快。确实，我们看到从 A100 的 21 TFLOPs 提升到了 H100 的 32 TFLOPs。
 
@@ -177,7 +177,7 @@ wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16
 
 这条指令执行一个矩阵乘法操作 C = A * B + C，其中 m=64, n=16 且 k=16。
 
-![TensorCore](tensorcore.png)
+![TensorCore](imgs/tensorcore.png)
 
 + A：存储在共享内存中的 bfloat16 类型的 mxk 矩阵。  
 + B：存储在共享内存中的 bfloat16 类型的 kxn 矩阵。  
@@ -256,14 +256,14 @@ for (int bk_it = 0; bk_it < K / BK; ++bk_it) {
 
 张量核心指令需要共享内存中块的非常具体的布局——这不仅仅是简单的行优先或列优先布局。以下是Nvidia提供的图示：
 
-![TensorCore Layout](tc_layout.png)
+![TensorCore Layout](imgs/tc_layout.png)
 
 这种布局（layout）经过了大量的交错处理（heavily swizzled），过于复杂，无法手动加载。Nvidia实现了交错处理以避免共享内存库冲突。此外，图中的内存布局文档记录不正确。幸运的是，Nvidia提供了一种开箱即用的方法来加载块，而无需担心这些布局问题：这就是张量内存加速器（Tensor Memory Accelerator, TMA）。
 
 ### Loads using Tensor Memory Accelerator (TMA)
 TMA是Hopper架构中引入的一种新硬件组件。它是加载多维矩阵块在全局内存（GMEM）和共享内存（SMEM）之间传输的一种更快的方式。TMA实现在一个独立的硬件单元中，这使得它比自定义加载要快得多。TMA加载直接支持张量核心所需的交错模式。
 
-![TMA](tma.png)
+![TMA](imgs/tma.png)
 
 TMA接受矩阵的分块配置，并能将任何请求的块加载到共享内存（SMEM）中。
 
@@ -375,7 +375,7 @@ for (int m_it = 0; m_it < BM/WGMMA_M; ++m_it) {
 ## Profiling
 我们的内核在其生命周期内执行三项基本操作：加载、张量核心操作和存储。加载和张量核心操作在k维度上循环进行。一旦计算完成，我们将所有值存储到输出矩阵中：
 
-![load compute and store](load_tc_store.png)
+![load compute and store](imgs/load_tc_store.png)
 
 这一可视化对于揭示进一步的优化至关重要。首先，让我们也对可视化进行量化，测量每个加载、计算和存储阶段所花费的时间。这是通过GPU线程消耗的时钟周期数来衡量的：
 ```cuda
@@ -408,7 +408,7 @@ if (threadIdx.x == 0) {
 
 这可以被视为一个生产者-消费者问题。我们运行紧密循环的生产者（加载）和消费者（张量核心）。与其顺序执行它们，不如将它们解耦并并行运行。
 
-![producer and comsumer](producer-consumer.png)
+![producer and comsumer](imgs/producer-consumer.png)
 
 生产者将不断加载数据块并将其放入队列中。消费者则会在数据到达时不断从队列中取出并进行处理。如果生产者速度足够快，队列还可以存储多个数据项。这样一来，生产者和消费者都不会受到彼此延迟的影响。
 
@@ -472,7 +472,7 @@ for (int bk_it = 0; bk_it < num_blocks_k; ++bk_it, idx = (idx + 1) % QSIZE) {
 }
 ```
 这是一个具有共享缓冲区大小为2的流程图。我们展示了每次与生产者/消费者交互后队列的状态。请注意，生产者和消费者并行运行，它们的速度可能不相同，如本示例所示：
-![producer and comsumer data flow](producer_consumer_flow_diagram.png)
+![producer and comsumer data flow](imgs/producer_consumer_flow_diagram.png)
 
 ### 性能
 在使用128 x 128的块大小和QSIZE=5的情况下，这达到了498 TFLOPs的性能。
@@ -499,7 +499,7 @@ Performance: 123 TFLOPs
 
 我们知道每个线程的寄存器使用量达到了上限，但整个流式多处理器（SM）的寄存器总量并未达到极限。解决这个问题的方法很简单，只需使用更多的线程！我们将使用两个线程束组（warpgroup）协作完成 `wgmma` 操作。在加载数据块后，我们将数据块分割成两个 64 x 256 的小块，然后由两个线程束组分别计算每个小块的输出结果。这样一来，每个线程的寄存器使用量将减半，而整体的寄存器使用量保持不变。
 
-![Using 2 consumer warpgroups](2_consumer_warpgroups.png)
+![Using 2 consumer warpgroups](imgs/2_consumer_warpgroups.png)
 
 这种实现方式出奇地简单。我们只需要启动一个包含 128 * 3 个线程的内核。我们将拥有三个线程束组：一个生产者和两个消费者。需要注意的是，尽管消费者并行处理输出块，但它们仍然需要等待生产者加载完整的数据块。两个消费者将使用相同的代码，只是处理加载块的不同部分。它们会在相似的时间到达并等待相同的屏障。我们只需要初始化屏障时设置更高的令牌计数：
 
@@ -535,7 +535,7 @@ asm volatile("setmaxnreg.inc.sync.aligned.u32 240;\n");
 
 ## Kernel 6: Hiding store latencies
 通过分离生产者和消费者，我们成功地隐藏了加载延迟。接下来，让我们看看如何隐藏存储延迟。
-![Hiding store latencies](hiding_store_latencies.png)
+![Hiding store latencies](imgs/hiding_store_latencies.png)
 
 在流式多处理器（SM）的生命周期中，它会处理多个输出块。对于第一个输出块，我们看到加载和张量核心操作是并行化的。在结束时，我们将所有计算值存储到C矩阵。在此期间，我们还可以开始为下一个输出块加载数据块。需要注意的是，存储和加载操作不会使用任何共享资源。加载操作将数据存储到共享内存（SMEM），而存储操作则是从寄存器内存（RMEM）到全局内存（GMEM）。
 
@@ -552,7 +552,7 @@ kernel<<<NUM_SM, NUM_THREADS, sMemSize>>>(...);
 现在，我们需要决定哪些块被分配到哪个SM（流式多处理器）。之前，我们为每个线程块分配了1个块，并让GPU在不同的SM上调度这些块。现在，我们需要自己来进行这种调度。让我们遵循一种简单的调度逻辑，即把连续的输出块分配给一个SM： 
 
 这段话表明了在GPU编程中，当涉及到更细致的控制时，手动进行任务或数据块到SM的分配变得必要。原先自动由GPU处理的调度任务现在需要开发者自行决定，以达到优化性能等目的。文中提到的方法是将连续的输出块分配给同一个SM，这是一种简单直接的策略，可能有助于提高数据重用性和减少通信开销。
-![Simple scheduling logic](simple_scheduling_logic.png)
+![Simple scheduling logic](imgs/simple_scheduling_logic.png)
 
 我们不需要太多的额外逻辑来重叠处理不同块之间的存储和加载。当处理一个新的块时，我们将重用屏障和共享队列，而不是重新初始化它们。一旦生产者完成了为一个块加载数据块，它将立即开始为下一个块加载数据。消费者也会知道它们何时完成了当前块的处理，并可以从共享队列中下一个位置开始读取下一个块的数据。
 
@@ -563,11 +563,11 @@ kernel<<<NUM_SM, NUM_THREADS, sMemSize>>>(...);
 
 与其关注单个SM处理哪些块，不如来看看各个SM首先处理的第一个块。这些块将会同时被处理。
 
-![Simple scheduling logic](abc.png)
+![Simple scheduling logic](imgs/abc.png)
 
 我们发现SM同时处理相距甚远的块，这意味着需要同时加载来自矩阵A和B非常不同的数据块。如果我们能够同时调度附近的块进行处理，那么它们加载的值将包含大量来自A和B矩阵的共同部分。这些共同部分会被缓存在GPU的L2缓存中——意味着我们不必总是从GMEM（全局内存）加载块！让我们看看这种调度看起来是怎样的：
 
-![Simple scheduling logic](aaa.png)
+![Simple scheduling logic](imgs/aaa.png)
 图示未按比例绘制，4x4区域对应128个块（16x8）。请注意，相同颜色的块会同时被调度。这意味着对A/B矩阵的同时访问有很多共通之处——所有这些都可以由L2缓存提供服务！
 
 注意我们在图中仅使用了128个SM，因为它们可以很容易地以16x8的配置进行分组。使所有配置成为2的幂次方大大简化了我们的调度逻辑。
@@ -580,6 +580,71 @@ kernel<<<NUM_SM, NUM_THREADS, sMemSize>>>(...);
 在尝试了几种不同的块组配置后，我发现使用全部132个SM比使用128个SM更慢（655 TFLOPs）。这是因为我们的块数能很好地被16x8区域整除——如果使用128个SM，则会有更好的L2缓存命中率。
 
 ## Kernel 7: Faster barriers
+注意，我们当前的屏障实现是CUDA编程指南所推荐的。但实际上存在一种更快的屏障实现，可以显著加速我们的内核。这种实现仅在PTX指南中有提及，并没有任何CUDA API涉及它。至于哪一种实现更优，则留给读者自行判断 :)
+
+让我们列出这两种屏障API，并开始使用新的那个吧！
+
+**CUDA Barrier API**
+```
+__shared__ cuda::barrier bar;
+
+// Initialize CUDA barrier.
+// 128*2 tokens for consumers, 1 token for producer thread.
+init(&bar, 128*2 + 1);
+
+// Arrival API
+auto token = bar.arrive();
+
+// Wait API
+auto token = bar.arrive();
+bar.wait(token);
+```
+**PTX Barrier API**
+```
+// Initialize PTX barrier
+__shared__ uint64_t bar;
+int phase = 0;
+// 128*2 tokens for consumers, 1 token for producer thread.
+init_barrier(&bar, 12 + 1);
+
+// Arrival API.
+arrive(&bar);
+
+// Wait API
+wait(&bar, phase);
+phase ^= 1;
+```
+
+这两个API之间有2个不同点：
+
++ 阶段变量：我们需要手动跟踪阶段变量，该变量表示我们对屏障调用wait的次数的奇偶性。阶段变量没有其他特殊意义。底层API要求我们手动跟踪这个变量并在API中传递它。这是一个抽象泄漏，可能出于性能考虑是必需的。
+
+++ 它就像是用之前的值重新初始化的一样。当我们向共享队列加载数百个数据块时，一个屏障通常会被重复使用数百次。
+
++ 令牌：另一个不同点在于，此API在arrive和wait调用中不使用任何令牌。这使得实现更加简洁，并允许我们进一步优化同步操作。这意味着并不是所有执行wait的线程都需要先调用arrive。我们可以将令牌同步的数量从257减少到3（每个生产者和消费者一个）。减少同步数量可以使我们的代码运行得更快。
+
+```
+// Initialize PTX barrier
+__shared__ uint64_t bar;
+int phase = 0;
+// 1 token for each consumer, 1 token for producer thread.
+init_barrier(&bar, 2 + 1);
+
+// Arrival API.
+// Only call from 1 thread per producer/consumer
+if (threadIdx.x == 0) {
+    arrive(&bar);
+}
+
+// Wait API
+wait(&bar, phase);
+phase ^= 1;
+```
+
+注意，新的API需要在PTX中实现。这些是对PTX代码的简单CUDA封装，在GitHub代码中突出显示。
+
+**性能**
+新的屏障API带来了不错的10%性能提升，达到了704 TFLOPs。我们现在实现了cuBLAS性能的98%。剩余的优化将带来较小的回报，但会逐渐使我们的性能接近并最终超过cuBLAS。
 
 ## Kernel 8: Thread Block Clusters
 
