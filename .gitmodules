@@ -16,9 +16,3 @@
 [submodule "third-party/Cute-Learning"]
 	path = third-party/Cute-Learning
 	url = https://github.com/DD-DuDa/Cute-Learning
-[submodule "third-party/Cute-Learning/flashdecoding/src/cutlass"]
-	path = third-party/Cute-Learning/flashdecoding/src/cutlass
-	url = https://github.com/NVIDIA/cutlass
-[submodule "third-party/Cute-Learning/sm90_decode/src/cutlass"]
-	path = third-party/Cute-Learning/sm90_decode/src/cutlass
-	url = https://github.com/NVIDIA/cutlass
