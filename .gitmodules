@@ -16,3 +16,6 @@
 [submodule "third-party/Cute-Learning"]
 	path = third-party/Cute-Learning
 	url = https://github.com/DD-DuDa/Cute-Learning
+[submodule "third-party/CutlassAcademy"]
+	path = third-party/CutlassAcademy
+	url = https://github.com/MekkCyber/CutlassAcademy
