@@ -1,12 +1,12 @@
 # [CUTLASS Tutorial: Mastering the NVIDIA® Tensor Memory Accelerator (TMA)](https://research.colfax-intl.com/tutorial-hopper-tma/)
 TMA (Tensor Memory Accelerator) is a new feature introduced in the NVIDIA Hopper™ architecture for doing asynchronous memory copy between a GPU’s global memory (GMEM) and the shared memory (SMEM) of its threadblocks (i.e., CTAs). Compared to prior approaches, TMA offers a number of advantages, such as (1) improving GPU utilization through facilitating [warp-specialized kernel](https://github.com/NVIDIA/cutlass/blob/v3.8.0/media/docs/efficient_gemm.md#hopper-warp-specialization) schedules via asynchrony, and (2) handling the computation of auxiliary copy data such as addresses and strides in a single-threaded manner via the TMA copy descriptor, which is both more register-efficient and necessarily handles predication (e.g., out-of-bounds checks). These advantages are well articulated in NVIDIA’s [technical blog](https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth/) and [Hopper tuning guide](https://docs.nvidia.com/cuda/hopper-tuning-guide/index.html#tensor-memory-accelerator), which we highly recommend to readers for understanding the rationales behind the design of TMA.
-TMA（张量内存加速器）是NVIDIA Hopper™架构中引入的一个新特性，用于在GPU的全局内存（GMEM）与线程块（即CTA）的共享内存（SMEM）之间进行异步内存复制。与以往的方法相比，TMA提供了若干优势，例如：（1）通过异步性促进实现了warp专业化的核心调度，从而提高了GPU利用率；（2）通过TMA复制描述符以单线程方式处理如地址和跨距等辅助复制数据的计算，这种方式不仅更节省寄存器，而且必然处理谓词化（例如，越界检查）。这些优势在NVIDIA的技术博客和Hopper调优指南中有详细的阐述，我们强烈推荐给读者阅读，以便理解TMA设计背后的理由。
+TMA（张量内存加速器）是NVIDIA Hopper™架构中引入的一个新特性，用于在GPU的全局内存（GMEM）与线程块（即CTA）的共享内存（SMEM）之间进行异步内存复制。与以往的方法相比，TMA提供了若干优势，例如：（1）通过异步性促进实现了warp专业化的核心（warp-specialized kernel）调度，从而提高了GPU利用率；（2）通过TMA复制描述符（TMA copy descriptor）以单线程方式处理如地址和跨距等辅助复制数据的计算，这种方式不仅更节省寄存器，又能自动处理条件执行（例如，越界检查）。这些优势在NVIDIA的技术博客和Hopper调优指南中有详细的阐述，我们强烈推荐给读者阅读，以便理解TMA设计背后的理由。
 
 In contrast to those sources, this blog post is focused on achieving an operational understanding of how to write kernels that use TMA. Throughout, we rely on the CuTe library, in which TMA is exposed through APIs wrapping lower-level GPU instructions. These instructions include PTX instructions [cp.async.bulk.tensor](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async-bulk-tensor) and [cp.reduce.async.bulk.tensor](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-reduce-async-bulk-tensor), as well as the `cuTensorMap` operand, which we will also discuss in this post.
-与那些资料来源不同，这篇博客文章专注于如何编写使用TMA的内核，以达到操作理解的目的。在此过程中，我们依赖于[CuTe](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cute/00_quickstart.md)库，该库通过封装较低层级GPU指令的API来暴露TMA。这些指令包括PTX指令cp.async.bulk.tensor和cp.reduce.async.bulk.tensor，以及我们也会在这篇文章中讨论的cuTensorMap操作数。
+与那些资料来源不同，这篇博客文章专注于帮助读者获得如何编写使用TMA（张量内存加速器）的内核的实操性理解。在此过程中，我们依赖于[CuTe](https://github.com/NVIDIA/cutlass/blob/main/media/docs/cute/00_quickstart.md)库，该库通过封装较低层级GPU指令的API来暴露TMA。这些指令包括PTX指令cp.async.bulk.tensor和cp.reduce.async.bulk.tensor，以及我们也会在这篇文章中讨论的cuTensorMap操作数。
 
 We organize this blog post into three main sections: the first about TMA load, the second about TMA store, and lastly the third covering more advanced operations such as TMA store reduce and TMA load multicast. In essence, TMA load copies (“loads”) data from the GPU’s GMEM into one of its CTA’s SMEM, while TMA store copies (“stores”) data from a CTA’s SMEM to the GPU’s GMEM. Since TMA load, TMA store, and the more advanced variants share many concepts, we will introduce the bulk of the necessary concepts in the TMA load section and only focus on the remaining differences in the subsequent sections.
-我们把这个博客文章组织成三个主要部分：第一部分关于TMA加载（TMA load），第二部分关于TMA存储（TMA store），最后第三部分涵盖更高级的操作，如TMA存储缩减（TMA store reduce）和TMA加载多播（TMA load multicast）。实际上，TMA加载将数据从GPU的全局内存（GMEM）复制（“加载”）到其中一个CTA的共享内存（SMEM）中，而TMA存储则将数据从一个CTA的共享内存复制（“存储”）到GPU的全局内存中。由于TMA加载、TMA存储及更高级的变体共享许多概念，我们将在TMA加载部分介绍大部分必要的概念，并且只在后续部分关注剩余的区别。
+我们把这个博客文章组织成三个主要部分：第一部分关于TMA加载（TMA load），第二部分关于TMA存储（TMA store），最后第三部分涵盖更高级的操作，如TMA存储规约（TMA store reduce）和TMA加载多播（TMA load multicast）。实际上，TMA加载将数据从GPU的全局内存（GMEM）复制（“加载”）到其中一个CTA的共享内存（SMEM）中，而TMA存储则将数据从一个CTA的共享内存复制（“存储”）到GPU的全局内存中。由于TMA加载、TMA存储及更高级的变体共享许多概念，我们将在TMA加载部分介绍大部分必要的概念，并且只在后续部分关注剩余的区别。
 
 Also, given that TMA is an asynchronous operation (executed in the [async proxy](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#async-proxy)), we will need to use certain memory consistency enforcement tools, such as async memory barrier (i.e., [mbarrier](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-mbarrier)) and async memory fence (i.e., [fence.proxy.async](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-membar-fence)), to ensure correct behavior of the kernel. Synchronization is a vast topic of discussion by itself, so we will only cover these concepts to the degree needed for their practical use.
 此外，鉴于TMA是一个异步操作（在异步代理中执行），我们将需要使用某些内存一致性强制工具，如异步内存屏障（即，mbarrier）和异步内存栅栏（即，fence.proxy.async），以确保内核的正确行为。同步本身是一个广泛的话题，所以我们只会覆盖这些概念中实际使用所需的程度。
@@ -20,11 +20,11 @@ TMA加载将数据从全局内存（GMEM）复制到共享内存（SMEM）。在
 
 ## Example task
 To demonstrate the usage of TMA load, we consider a simple task of tiling a 2D row-major matrix. We are given a matrix A of shape `[m,n]` and two positive integers `CTA_M` and `CTA_N`. Note that `CTA_M` and `CTA_N` are known at compilation time, while m and n are given to us at runtime via the matrix A. For simplicity, let’s also assume that m % CTA_M == n % CTA_N == 0, though we will see later that this requirement can be relaxed.
-为了演示TMA加载的使用，我们考虑一个简单的任务，即对一个二维行主矩阵进行分块。给定一个形状为[m,n]的矩阵A以及两个正整数CTA_M和CTA_N。需要注意的是，CTA_M和CTA_N在编译时已知，而m和n则是在运行时通过矩阵A提供给我们。为简单起见，假设m % CTA_M == n % CTA_N == 0，尽管我们之后会看到这一要求可以放宽。
+为了演示TMA加载的使用，我们考虑一个简单的任务，即对一个二维行主矩阵进行分块。给定一个形状为`[m, n]`的矩阵A以及两个正整数`CTA_M`和`CTA_N`。需要注意的是，`CTA_M`和`CTA_N`在编译时已知，而`m`和`n`则是在运行时通过矩阵A提供给我们。为简单起见，假设`m % CTA_M == n % CTA_N == 0`，尽管我们之后会看到这一要求可以放宽。
 
 
 We launch a grid of CTAs with size {m/CTA_M, n/CTA_N, 1}, where the SMEM of the (i,j)-th CTA holds the (i,j)-th tile with shape [CTA_M, CTA_N] from A. We can depict this assignment in numpy pseudocode as:
-我们启动一个大小为{m/CTA_M, n/CTA_N, 1}的CTA网格，其中第(i,j)个CTA的共享内存持有来自A的形状为[CTA_M, CTA_N]的第(i,j)个分块。我们可以用numpy伪代码表示这个分配如下：
+我们启动一个大小为`{m/CTA_M, n/CTA_N, 1}`的CTA网格，其中第(i,j)个CTA的共享内存持有来自A的形状为[CTA_M, CTA_N]的第(i,j)个分块。我们可以用numpy伪代码表示这个分配如下：
 ```py
 A = np.random.uniform(M, N)
 for i in range(M):
@@ -32,7 +32,7 @@ for i in range(M):
     cta_i_j = A.reshape(M // CTA_M, CTA_M, N // CTA_N, N)[i, :, j, :]
 ```
 The two-step process. To perform this task, we use TMA load. In CuTe, a TMA load operation is implemented in two steps. The first step is the construction of the TMA copy descriptor in the host code, while the second step is the execution of the actual TMA load using this descriptor inside the kernel code. Note that this two-step process is different from what we normally do with CuTe’s TiledCopy — where all the copy steps are written in the kernel code — as shown in [this tutorial](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/examples/cute/tutorial/tiled_copy.cu#L120-L124).  
-**The two-step process.** 执行此任务，我们使用TMA加载。在CuTe中，TMA加载操作通过两个步骤实现。第一步是在主机代码中构建TMA复制描述符（TMA copy descriptor），而第二步则是在内核代码中使用该描述符执行实际的TMA加载。需要注意的是，这个两步过程与我们通常使用CuTe的TiledCopy时不同 —— 在TiledCopy中，所有的复制步骤都在内核代码中编写——如[这个教程](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/examples/cute/tutorial/tiled_copy.cu#L120-L124)所示。
+**The two-step process.** 为了执行此任务，我们使用TMA加载。在CuTe中，TMA加载操作通过两个步骤实现。第一步是在主机代码中构建TMA复制描述符（TMA copy descriptor），而第二步则是在内核代码中使用该描述符执行实际的TMA加载。需要注意的是，这个两步过程与我们通常使用CuTe的TiledCopy时不同 —— 在TiledCopy中，所有的复制步骤都在内核代码中编写 —— 如[这个教程](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/examples/cute/tutorial/tiled_copy.cu#L120-L124)所示。
 
 ## Host code
 On the host, we create three objects: the GMEM tensor which we copy from, the layout of the SMEM tensor on each of the CTAs that we copy into, and a tma_load object that takes these two as arguments. Note that since we create the SMEM layout on the host, all CTAs will share the same SMEM layout for the purposes of the TMA load. Once we have these objects, they can be passed to the kernel on device, inside of which the TMA load operation is invoked.
@@ -63,21 +63,17 @@ void host_fn(T* data, int M, int N) {
 }
 ```
 The lines that create gmem_layout, gmem_tensor, and smem_tensor simply use basic CuTE concepts, so we refer readers to these CuTe tutorials for a memory refresh. Here, we focus on explaining the tma_load object. This object is an instance of cute::TiledCopy, which holds the information and implements the methods to perform a CTA-wide copy operation. In the code snippet, the tma_load object is created via this explicit default of the cute::make_tma_copy function. This function’s full implementation has some nuances, which we will dive into when we discuss MULTICAST later in this blog post, but the explicit default suffices for most use cases, such as our example task. We recommend using the explicit default to avoid unnecessary complications (and bugs).
-创建gmem_layout、gmem_tensor和smem_tensor的这几行代码只是使用了基本的CuTe概念，因此我们建议读者参考相关的[CuTe教程](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/media/docs/cute/03_tensor.md)以回顾这些内容。这里，我们将重点解释tma_load对象。这个对象是`cute::TiledCopy`的一个实例，它持有信息并实现了执行CTA范围复制操作的方法。在代码片段中，tma_load对象通过cute::make_tma_copy函数的[显式默认值](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/atom/copy_traits_sm90_tma.hpp#L1206-L1217)创建。这个函数的完整实现有一些细微之处，我们将在本博客文章后面讨论 MULTICAS T时深入探讨，但是对于大多数使用场景，比如我们的示例任务，显式默认值已经足够。我们建议使用显式默认值以避免不必要的复杂性（以及潜在的错误）。
+创建gmem_layout、gmem_tensor和smem_tensor的这几行代码只是使用了基本的CuTe概念，因此我们建议读者参考相关的[CuTe教程](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/media/docs/cute/03_tensor.md)以回顾这些内容。这里，我们将重点解释tma_load对象。这个对象是`cute::TiledCopy`的一个实例，它持有信息并实现了执行CTA范围复制操作的方法。在代码片段中，tma_load对象通过cute::make_tma_copy函数的[显式默认值](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/atom/copy_traits_sm90_tma.hpp#L1206-L1217)创建。这个函数的完整实现有一些细微之处，我们将在本博客文章后面讨论`MULTICAST`时深入探讨，但是对于大多数使用场景，比如我们的示例任务，显式默认值已经足够。我们建议使用显式默认值以避免不必要的复杂性（以及潜在的错误）。
 
 Let’s look into the signature that we used for make_tma_copy:
-+ Its last two arguments are gmem_tensor and smem_layout. Under the hood, make_tma_copy uses this information to create a TmaDescriptor, which is just an alias for [CUtensorMap](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_desc.hpp#L178). This descriptor object is used inside the TMA kernel.
-+ Its first argument is an instance of [SM90_TMA_LOAD](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_tma.hpp#L269). This object dispatches the copy operation to the desired cp.async.bulk.tensor PTX call, which we will go into deeper in the third section below.
-
-The relevant kernel code snippet looks like this. These lines pack many important TMA concepts, which we will explain below.  
-
 让我们看一下我们用于make_tma_copy的签名：
 ```cpp
 // create the TMA object
 auto tma_load = make_tma_copy(SM90_TMA_LOAD{}, gmem_tensor, smem_layout);
 ```
-+ 它的最后两个参数是gmem_tensor和smem_layout。实际上，make_tma_copy使用这些信息来创建一个TmaDescriptor，这是CUtensorMap的别名。这个描述符对象在TMA内核中使用。
-+ 它的第一个参数是一个SM90_TMA_LOAD的实例。此对象将复制操作分派到所需的`cp.async.bulk.tensor` PTX调用，我们将在下面的第三部分深入探讨这一点。
++ Its last two arguments are gmem_tensor and smem_layout. Under the hood, make_tma_copy uses this information to create a TmaDescriptor, which is just an alias for [CUtensorMap](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_desc.hpp#L178). This descriptor object is used inside the TMA kernel. (它的最后两个参数是gmem_tensor和smem_layout。实际上，make_tma_copy使用这些信息来创建一个TmaDescriptor，这是CUtensorMap的别名。这个描述符对象在TMA内核中使用。)
++ Its first argument is an instance of [SM90_TMA_LOAD](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_tma.hpp#L269). This object dispatches the copy operation to the desired cp.async.bulk.tensor PTX call, which we will go into deeper in the third section below. (它的第一个参数是一个SM90_TMA_LOAD的实例。此对象将复制操作分派到所需的`cp.async.bulk.tensor` PTX调用，我们将在下面的第三部分深入探讨这一点。)
+
 
 ## Kernel code
 上面的代码块使用了tma_load_kernel核函数，它的定义如下：
@@ -119,11 +115,11 @@ void tma_load_kernel(__grid_constant__ const TmaLoad tma_load, GmemTensor gmem_t
 
 First, at line 2, the tma_load argument for the kernel must be annotated with `__grid_constant__ const`. If we have two tensors that we want to copy from GMEM into SMEM, each of them must have its own TiledCopy instance, and each instance must be `__grid_constant__ const`. This is a requirement for passing a cuTensorMap from host to device as [documented here](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/#asynchronous-data-copies-using-the-tensor-memory-accelerator-tma), for instance.
 
-首先，在第2行，传递给内核的tma_load参数必须用`__grid_constant__ const`进行注解。如果我们有两个想要从GMEM复制到SMEM的张量，那么每个张量都必须有自己的TiledCopy实例，且每个实例都必须是`__grid_constant__ const`。这是将cuTensorMap从主机传递到设备的要求之一，例如在这里有文档说明。
+首先，在第2行的函数签名中，传递给内核的tma_load参数必须用`__grid_constant__ const`进行注解。如果我们有两个想要从GMEM复制到SMEM的张量，那么每个张量都必须有自己的TiledCopy实例，且每个实例都必须是`__grid_constant__ const`。这是将cuTensorMap从主机传递到设备的要求之一，例如在这里有文档说明。
 
 The next important point is that for a TMA copy, only one thread will be responsible for issuing the TMA operation. In the code snippet, all the TMA-related variables and instructions are contained in the if block starting at line 12, which is only executed by thread 0. On the other hand, line 30 contains an instruction for all threads in the CTA to wait for the TMA operations to finish.
 
-下一个重要的点是，对于一个TMA复制操作，仅有一个线程负责发出TMA操作指令。在代码片段中，所有与TMA相关的变量和指令都包含在从第12行开始的if代码块中，该代码块仅由线程0执行。另一方面，第30行包含了一个让CTA中的所有线程等待TMA操作完成的指令。
+下一个要点是，对于一个TMA复制操作，仅有一个线程负责发出TMA操作指令。在代码片段中，所有与TMA相关的变量和指令都包含在从第12行开始的if代码块中，该代码块仅由线程0执行。另一方面，第30行包含了一个让CTA中的所有线程等待TMA操作完成的指令。
 
 ## Coordinates and Arithmetic tuples
 For now, let’s look into the TMA load logic. This starts at line 13, where we create a gmem_tensor_coord object that holds the coordinates of the GMEM tensor to be copied. If we try the following:
