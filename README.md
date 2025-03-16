@@ -22,3 +22,6 @@
 | [cutlass-kernels](third-party/cutlass-kernels/README.md) | | [colfaxintl](https://x.com/colfaxintl) |
 | [fast.cu](third-party/fast.cu/README.md) | [Outperforming cuBLAS on H100: a Worklog](notes/outperforming-cublas-on-h100-a-worklog/README.md) | [Pranjal Shankhdhar](https://www.linkedin.com/in/pranjal-shankhdhar-380461112) |
 | [SGEMM_CUDA](third-party/SGEMM_CUDA/README.md) | [How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance: a Worklog](https://siboehm.com/articles/22/CUDA-MMM) | |
+
+# 注意
+更新submodule时，不要使用--recursive。因为没有下载submodule的submodule。
