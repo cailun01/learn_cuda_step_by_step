@@ -19,3 +19,6 @@
 [submodule "third-party/CutlassAcademy"]
 	path = third-party/CutlassAcademy
 	url = https://github.com/MekkCyber/CutlassAcademy
+[submodule "third-party/CUDA-Learn-Notes"]
+	path = third-party/CUDA-Learn-Notes
+	url = https://github.com/DefTruth/CUDA-Learn-Notes
