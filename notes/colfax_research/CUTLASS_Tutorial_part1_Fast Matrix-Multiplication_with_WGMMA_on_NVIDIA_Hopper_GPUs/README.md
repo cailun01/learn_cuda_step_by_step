@@ -138,11 +138,11 @@ In general, the two optional layout arguments to make_tiled_mma — AtomLayoutMN
 
 ## SMEM layout constraints for WGMMA
 Next, we explain the constraints on the tile sizes and layouts for operand matrices in SMEM given the choice of MMA atom. First, as for any MMA instruction, the MxNxK of the MMA atom needs to divide into that of the operand and accumulator tiles. In our case, this means that bM should be a multiple of 64, bN a multiple of 64, and bK a multiple of 16.
-接下来，我们解释在选择MMA原子后，SMEM中操作数矩阵的瓷砖大小和布局上的限制。首先，对于任何MMA指令而言，MMA原子的MxNxK需要能够被操作数和累加器瓷砖的MxNxK整除。在我们的情况下，这意味着bM应该是64的倍数，bN应该是64的倍数，而bK应该是16的倍数。
-Second, there is an additional constraint specifically imposed by WGMMA on the SMEM layouts for sA and sB (both shape and stride), and this constraint varies as a function of the chosen swizzling mode. In particular, the layout for (the stagewise slice of) sA is not simply (bM,bK):(1,bM) or (bM,bK):(bK,1) in general, and likewise for sB.
+接下来，我们解释在选择MMA原子后，SMEM中操作数矩阵的tile大小和布局上的限制。首先，对于任何MMA指令而言，MMA原子的MxNxK需要能够被操作数和累加器tile的MxNxK整除。在我们的情况下，这意味着bM应该是64的倍数，bN应该是64的倍数，而bK应该是16的倍数。
+Second, there is an additional constraint specifically imposed by WGMMA on the SMEM layouts for sA and sB (both shape and stride), and this constraint varies as a function of the chosen swizzling mode. In particular, the layout for (the stagewise slice of) sA is not simply `(bM,bK):(1,bM)` or `(bM,bK):(bK,1)` in general, and likewise for sB.
 其次，WGMMA对sA和sB的SMEM布局（包括形状和步幅）还施加了一个额外的约束，且这个约束会根据所选的swizzling模式变化。特别地，sA的布局（分阶段切片）通常不是简单的(bM,bK):(1,bM)或(bM,bK):(bK,1)，sB同样如此。
 To understand these requirements in depth, one needs the concept of core matrices, which we will introduce below. However, as a practical matter, we can always construct layouts guaranteed to be compatible with wgmma using certain pre-defined layout atoms provided by CUTLASS, followed by the cute::tile_to_shape method. In our example, we prepare tile sizes and sA, sB on host as follows (with T=cutlass::half_t which is CUTLASS’s name for FP16):
-要深入理解这些要求，需要引入核心矩阵的概念，我们将在下文介绍。然而，实际上我们可以利用CUTLASS提供的某些预定义布局原子，然后使用cute::tile_to_shape方法，总是能够构建出与wgmma兼容的布局。在我们的例子中，我们在主机上准备瓷砖大小和sA、sB如下（这里T=cutlass::half_t，是CUTLASS对FP16的命名）：
+要深入理解这些要求，需要引入核心矩阵的概念，我们将在下文介绍。然而，实际上我们可以利用CUTLASS提供的某些预定义布局原子，然后使用`cute::tile_to_shape`方法，总是能够构建出与wgmma兼容的布局。在我们的例子中，我们在主机上准备瓷砖大小和sA、sB如下（这里`T=cutlass::half_t`，是CUTLASS对FP16的命名）：
 ```cpp
 auto bM = Int<128>{};
 auto bN = Int<128>{};
@@ -164,11 +164,14 @@ Here, MN indicates that the layout atom is suitable for MN-major operand, and SW
 Sw&lt;3,4,3> o smem_ptr[16b](unset) o ((_64,_2),(_8,_8),_3):((_1,_512),(_64,_1024),_8192)
 ```
 Where does this layout come from? cute::tile_to_shape takes a layout (the eponymous tile) and replicates it to tile over a larger shape (akin to numpy.tile). Putting aside the swizzle function Sw<3,4,3>, we have that the layout atom is given by (64,8):(1,64) and is tiled over the shape (128, 64, 3) in column-major fashion, so for the MxK shape, the smaller outer stride of 512 lies in the M mode, while the larger outer stride of 1024 lies in the K mode. (The largest stride of 8192 lies in the stagecount P mode, which makes sense, since different stagewise slices of sA or sB shouldn’t be commingled in memory.)
-这个布局是怎么来的？cute::tile_to_shape接受一个布局（即同名的瓷砖）并复制它以覆盖更大的形状（类似于numpy.tile的功能）。暂不考虑swizzle函数Sw<3,4,3>，布局原子由(64,8):(1,64)给出，并以列优先的方式在形状(128, 64, 3)上进行瓷砖排列。因此，对于MxK形状，较小的外步长512位于M模式中，而较大的外步长1024位于K模式中。（最大的步长8192位于阶段计数P模式中，这是合理的，因为sA或sB的不同阶段切片在内存中不应混淆在一起。）
+这个布局是怎么来的？`cute::tile_to_shape`接受一个布局（即同名的tile）并复制它以覆盖更大的形状（类似于numpy.tile的功能）。暂不考虑swizzle函数Sw<3,4,3>，布局原子由`(64,8):(1,64)`给出，并以列优先的方式在形状(128, 64, 3)上进行瓷砖排列。因此，对于MxK形状，较小的外步长512位于M模式中，而较大的外步长1024位于K模式中。（最大的步长8192位于阶段计数P模式中，这是合理的，因为sA或sB的不同阶段切片在内存中不应混淆在一起。）
+
 Note that 64 times sizeof(half_t) equals 128 bytes, which is the swizzle mode’s name. This is by design: because of how core matrices work, we always arrange for the length of the layout atom in the contiguous direction to equal the number of swizzle bytes — either 16 for no-swizzle, or one of 32, 64, or 128.
 注意，64乘以sizeof(half_t)等于128字节，这也是swizzle模式的名字。这是有意设计的：由于核心矩阵的工作原理，我们总是安排布局原子在连续方向上的长度等于swizzle字节数——无swizzle时为16字节，或者在有swizzle时分别为32、64或128字节之一。
+
 In contrast, if we considered:
 相比之下，如果我们考虑：
+
 ```cpp
 uto sA = cute::tile_to_shape(
   GMMA::Layout_K_SW128_Atom<T>{},
@@ -184,8 +187,8 @@ then printing sA would give us
 ```
 Sw&lt;3,4,3> o smem_ptr[16b](unset) o (_128,_64,_3):(_64,_1,_8192)
 ```
-since we instead tile (8,64):(64,1) over (128,64,3). (Note that the layout ((_8,_16),(_64,_1),_3):((_64,_512),(_1,_0),_8192) coalesces down to (_128,_64,_3):(_64,_1,_8192)).
-因为我们改为将(8,64):(64,1)瓷砖排列在(128,64,3)上。（注意，布局((_8,_16),(_64,_1),_3):((_64,_512),(_1,_0),_8192)会合并为(_128,_64,_3):(_64,_1,_8192)）。
+since we instead tile (8,64):(64,1) over (128,64,3). (Note that the layout `((_8,_16),(_64,_1),_3):((_64,_512),(_1,_0),_8192)`coalesces down to `(_128,_64,_3):(_64,_1,_8192)`).
+因为我们改为将(8,64):(64,1)瓷砖排列在(128,64,3)上。（注意，布局`((_8,_16),(_64,_1),_3):((_64,_512),(_1,_0),_8192)`会合并为`(_128,_64,_3):(_64,_1,_8192)`）。
 
 通常，我们可以从8种可能的布局原子中进行选择，这些布局原子分别对应于MN或K主模式以及四种swizzle模式之一：
 In general, we can choose among 8 possibilities for layout atoms, which correspond to either MN or K-major and one of four swizzle modes:
@@ -213,7 +216,7 @@ These layout atoms must then be passed into tile_to_shape with the SMEM shape fo
 ## WGMMA Fragments and Descriptors
 
 We’ve created the TiledMMA object and prepared accordingly the SMEM layouts on host. Now, on device we can use the TiledMMA object tiled_mma to construct the appropriate partitioned tensors to be passed into the cute::gemm call. First, we create a ThrMMA object called thr_mma by invoking the get_thread_slice method on tiled_mma with the thread index, which runs inclusively from 0 to 127 in our case.
-上我们可以使用TiledMMA对象tiled_mma来构建需要传递给cute::gemm调用的适当分区张量。首先，通过在tiled_mma上调用get_thread_slice方法并传入线程索引（在我们的例子中，该索引从0到127，包含边界值），来创建一个名为thr_mma的ThrMMA对象。
+我们可以使用TiledMMA对象tiled_mma来构建需要传递给cute::gemm调用的适当分区张量。首先，通过在tiled_mma上调用get_thread_slice方法并传入线程索引（在我们的例子中，该索引从0到127，包含边界值），来创建一个名为thr_mma的ThrMMA对象。
 
 Then, with reference to the kernel code snippet above, printing the tensors tCsA and tCsB for any thread index shows the following:
 然后，参照上述内核代码片段，打印任何线程索引下的张量tCsA和tCsB会显示如下内容：
@@ -230,8 +233,10 @@ As per the comment, the shape of tCsA should be thought of as (MMA,MMA_M,MMA_K,P
 + MMA is the NxK shape of the MMA Atom. (**MMA** 是MMA原子的NxK形状。)
 + MMA_M and MMA_K are the extents of its tiling across the M and K modes of sA (so that MMA_M=bM/64=2 and MMA_K=bK/16=4). (**MMA_M** 和 **MMA_K** 分别是其在sA的M模式和K模式上的瓷砖范围（因此，MMA_M = bM/64 = 2，MMA_K = bK/16 = 4）)
 + PIPE is the number of stages. (**PIPE** 是阶段的数量。)
+
 The strides and swizzle mode carry over from sA. The WGMMA-specific thing to notice here is that tCsA isn’t actually a thread-level slice of SMEM, but rather the entire SMEM tensor with a reorganized layout.
 步幅和swizzle模式从sA继承。这里WGMMA特有的点在于，`tCsA`实际上并不是SMEM的一个线程级别切片，而是具有重组布局的整个SMEM张量。
+
 Next, printing the “fragments” tCrA and tCrB for any thread index shows:
 
 接下来，打印任何线程索引下的“碎片”张量`tCrA`和`tCrB`会显示：
@@ -248,12 +253,12 @@ In contrast to the operands, the accumulator tensors are defined in a more stand
 tCgC: gmem_ptr[16b](0x7f877a780000) o ((_2,_2,_8),_2,_2):((512,_8,4096),_64,32768)
 tCrC: ptr[16b](0x7feee1fffbe0) o ((_2,_2,_8),_2,_2):((_1,_2,_4),_32,_64)
 ```
-tCgC is the slice of the output GMEM tensor that we want to copy the accumulator’s values to in the epilogue, and tCrC is the register-backed tensor created to hold these values as they are computed in the mainloop. The (MMA,MMA_M,MMA_N) shapes of these tensors can be interpreted as follows: in the MMA atom’s MxN=64x64 output tile, each of the 128 threads holds 32=2*2*8 values, and MMA_M=MMA_N=2 are the same as for tCsA and tCsB.
+tCgC is the slice of the output GMEM tensor that we want to copy the accumulator’s values to in the epilogue, and tCrC is the register-backed tensor created to hold these values as they are computed in the mainloop. The (MMA,MMA_M,MMA_N) shapes of these tensors can be interpreted as follows: in the MMA atom’s MxN=64x64 output tile, each of the 128 threads holds `32=2*2*8` values, and MMA_M=MMA_N=2 are the same as for tCsA and tCsB.
 tCgC是我们希望在epilogue阶段将累加器的值复制到的目标GMEM张量的切片，而tCrC是为保存这些计算值而在主循环中创建的支持寄存器的张量。这些张量的(MMA, MMA_M, MMA_N)形状可以解释如下：在MMA原子的MxN=64x64输出瓷砖中，每个线程持有32=228个值，并且MMA_M=MMA_N=2与tCsA和tCsB相同。
 
 
 Each thread holds its 32 values of the atom in a way that necessitates factoring 32 as (2,2,8) for the shape in order to be able to define the corresponding strides for the layout of tCgC. The specific partitioning pattern can be read off from this picture taken from the PTX documentation:
-每个线程以一种需要将32分解为(2,2,8)的方式来持有MMA原子的32个值，以便能够定义tCgC布局的相应步幅。具体的分区模式可以从PTX文档中的这张图片读取：
+每个线程以一种需要将32分解为(2,2,8)的方式来持有MMA原子的32个值，以便能够定义tCgC布局的相应步幅。具体的分区模式可以从[PTX文档](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#wgmma-64n16-d)中的这张图片读取：
 ![fragments](https://i0.wp.com/research.colfax-intl.com/wp-content/uploads/2024/07/wgmma-64N16-D-1.png?resize=1536%2C970&ssl=1)
 
 This illustrates the replicated Z-pattern in which a thread’s 32 values are held. For example, thread 0 holds the values at (0,0), (0,1), (8,0), (8,1) and repeated every 8 columns to the right.
@@ -270,10 +275,12 @@ cute::gemm(tiled_mma, tCrA(_,_,_,read_pipe), tCrB(_,_,_,read_pipe), tCrC);
 ```
 
 The various overloads of the cute::gemm method serve to first loop over the outer modes MMA_M/N and MMA_K. Once those coordinates are chosen, we’re just computing with the MMA atom tile shape. Put another way, we first reduce to the overload of cute::gemm for the [dispatch shape](https://github.com/NVIDIA/cutlass/blob/be60a0b27204078dc0f3f1d6ed4a95cdb2114111/include/cute/algorithm/gemm.hpp#L178) (V)x(V)=>(V).
+`cute::gemm` 方法的各种重载版本的作用是首先对外部模式 `MMA_M/N` 和 `MMA_K` 进行循环。一旦这些坐标被选定，我们实际上只是在使用 MMA 原子瓦片形状进行计算。换句话说，我们首先将问题归约到与分发形状 `(V)x(V)=>(V)` 对应的 `cute::gemm` 重载版本上。
 
 The code then invokes the [fma operation](https://github.com/NVIDIA/cutlass/blob/be60a0b27204078dc0f3f1d6ed4a95cdb2114111/include/cute/arch/mma_sm90_gmma.hpp#L401) of the MMA atom (precisely, within the [mma_unpack](https://github.com/NVIDIA/cutlass/blob/be60a0b27204078dc0f3f1d6ed4a95cdb2114111/include/cute/atom/mma_traits.hpp#L112) method). This contains the inline PTX assembly:
+代码随后调用了 MMA 原子的 `fma` 操作（准确地说，是在 `mma_unpack` 方法中）。其中包含了内联的 PTX 汇编代码：
 
-```
+```cpp
 UTE_HOST_DEVICE static void
   fma(uint64_t const& desc_a,
       uint64_t const& desc_b,
@@ -313,7 +320,7 @@ UTE_HOST_DEVICE static void
 #endif
   }
 ```
-The corresponding PTX documentation for this syntax is here. Consistent with the descriptions of the tensors tCrA, tCrB, and tCrC above, observe that we have the uint64 variables desc_a and desc_b for the operands along with 16 uint32 variables for the accumulator. scale_D is either 0 or 1, and controls whether or not the accumulator is zero-initialized.
+The corresponding PTX documentation for this syntax is [here](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#asynchronous-warpgroup-level-matrix-instructions-wgmma-mma). Consistent with the descriptions of the tensors tCrA, tCrB, and tCrC above, observe that we have the uint64 variables desc_a and desc_b for the operands along with 16 uint32 variables for the accumulator. scale_D is either 0 or 1, and controls whether or not the accumulator is zero-initialized.
 
 与此语法对应的PTX文档在这里。与上述关于张量tCrA、tCrB和tCrC的描述一致，我们可以看到操作数使用了uint64类型的变量desc_a和desc_b，以及16个uint32类型的变量用于累加器。scale_D是0或1，控制是否将累加器初始化为零。
 
@@ -327,14 +334,14 @@ It remains to explain the synchronization primitives surrounding the cute::gemm 
 接下来需要解释围绕cute::gemm调用的同步原语：
 
 ```cpp
-ute::warpgroup_arrive();
+cute::warpgroup_arrive();
 cute::gemm(tiled_mma, tCrA(_,_,_,read_pipe), tCrB(_,_,_,read_pipe), tCrC);
 cute::warpgroup_commit_batch();
 cute::warpgroup_wait<0>();
 ```
 
 Why are these additional commands necessary at all? They have to do with wgmma‘s nature as an asynchronous instruction. In the context of the Hopper architecture, asynchronous indicates that wgmma can run concurrently with other operations, hence necessitating a synchronization mechanism for dependent steps. This mechanism is elaborated upon in the PTX memory consistency model. Improper synchronization in code can result in (a) subtle race conditions, leading to challenging bugs, (b) the compiler serializing the wgmma instructions, which can cause significant performance degradation, or (c) undefined behavior.
-为什么这些额外的命令 überhaupt 是必要的？它们与wgmma作为异步指令的本质有关。在Hopper架构的上下文中，异步意味着wgmma可以与其他操作并发执行，因此需要一种同步机制来确保依赖步骤的正确顺序。这种机制在PTX内存一致性模型中有详细的阐述。代码中不正确的同步可能导致：（a）微妙的竞争条件，导致难以调试的错误；（b）编译器序列化wgmma指令，这可能会导致显著的性能下降；或（c）未定义行为。
+为什么这些额外的命令是必要的？它们与wgmma作为异步指令的本质有关。在Hopper架构的上下文中，异步意味着wgmma可以与其他操作并发执行，因此需要一种同步机制来确保依赖步骤的正确顺序。这种机制在PTX内存一致性模型中有详细的阐述。代码中不正确的同步可能导致：（a）微妙的竞争条件，导致难以调试的错误；（b）编译器序列化wgmma指令，这可能会导致显著的性能下降；或（c）未定义行为。
 
 The highlighted cute methods wrap the following [PTX instructions](https://docs.nvidia.com/cuda/archive/12.3.2/parallel-thread-execution/index.html#asynchronous-warpgroup-level-matrix-multiply-accumulate-instructions):
 突出显示的cute方法封装了以下PTX指令：
