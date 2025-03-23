@@ -414,7 +414,9 @@ LBO and SBO are indicated in the figures above.
 LBO和SBO在上述图示中有所标注。
 
 The [make_gmma_desc](https://github.com/NVIDIA/cutlass/blob/06b21349bcf6ddf6a1686a47a137ad1446579db9/include/cute/atom/mma_traits_sm90_gmma.hpp#L194C1-L194C54) method in CUTLASS constructs the descriptor (as an instance of [GmmaDescriptor](https://github.com/NVIDIA/cutlass/blob/be60a0b27204078dc0f3f1d6ed4a95cdb2114111/include/cute/arch/mma_sm90_desc.hpp#L86)) based on the SMEM tensor’s layout provided as input. Provided that the input tensor’s layout is created using one of the eight canonical GMMA layout atoms and tile_to_shape, as previously detailed in “SMEM layout constraints for WGMMA”, make_gmma_desc will accurately calculate the LBO and SBO, determine the swizzling mode, and construct the descriptor. For example, the GmmaDescriptor describes the following admissible WGMMA layouts in the K-major case (where T*sizeof(dtype)=16):
+
 CUTLASS中的make_gmma_desc方法根据提供的SMEM张量布局作为输入来构建描述符（作为GmmaDescriptor的一个实例）。只要输入张量的布局是使用八个标准GMMA布局原子之一并通过tile_to_shape创建的，正如之前在“WGMMA的SMEM布局约束”中详细描述的那样，make_gmma_desc就能准确计算LBO和SBO，确定swizzling模式，并构建描述符。例如，GmmaDescriptor描述了K主序情况下（其中T*sizeof(dtype)=16）以下可接受的WGMMA布局：
+
 ```cpp
 No swizzle       : Swizzle&lt;0,4,3> o smem_ptr o ((8,m),(T,2)):((1T,SBO),(1,LBO))
 32-byte swizzle  : Swizzle&lt;1,4,3> o smem_ptr o ((8,m),(T,2)):((2T,SBO),(1, T ))
