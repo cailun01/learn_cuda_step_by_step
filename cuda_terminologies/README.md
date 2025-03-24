@@ -6,6 +6,27 @@
 ref:
 https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/index.html#shared-memory-variable-declarations
 
+## expf & __expf
+
+CUDA支持expf以及其他数学函数，但在CUDA中有几个需要注意的点：
+
+1. **CUDA特有的快速数学函数**：
+   - CUDA提供了`__expf()`这样的内部函数，它比标准的`expf()`更快但精度略低
+
+2. **数学函数的变体**：
+   - 标准精度：`expf()` (单精度浮点)
+   - 快速版本：`__expf()` (更快但精度略低)
+   - 双精度：`exp()` (双精度浮点)
+3. **性能差异**：
+   - `__expf()` 通常比 `expf()` 快2-3倍
+   - 但精度会略低（通常在单精度浮点数的可接受范围内）
+   - 对于softmax这样的操作，使用`__expf()`是常见的优化手段
+4. **使用建议**：
+   - 如果应用对精度要求不是特别高（如深度学习），优先使用 `__expf()`
+   - 如果需要更高的精度，使用标准的 `expf()`
+   - 对于双精度计算，使用 `exp()`
+
+
 ## float4
 
 ref:
