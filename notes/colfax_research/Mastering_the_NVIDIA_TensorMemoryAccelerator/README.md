@@ -12,7 +12,7 @@ Also, given that TMA is an asynchronous operation (executed in the [async proxy]
 此外，鉴于TMA是一个异步操作（在异步代理中执行），我们将需要使用某些内存一致性强制工具，如异步内存屏障（即，mbarrier）和异步内存栅栏（即，fence.proxy.async），以确保内核的正确行为。同步本身是一个广泛的话题，所以我们只会覆盖这些概念中实际使用所需的程度。
 
 Finally, for readers looking for a resource that covers many of the same points with no reference to CUTLASS or CuTe concepts, we recommend the [treatment of TMA](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/#asynchronous-data-copies-using-the-tensor-memory-accelerator-tma) in the CUDA® programming guide.
-最后，对于那些寻找不涉及CUTLASS或CuTe概念但涵盖了許多相同要点的资源的读者，我们推荐CUDA®编程指南中对TMA的阐述。
+最后，如果有读者不想涉及CUTLASS或CuTe的概念，但是又想知道TMA的要点，我们推荐CUDA®编程指南中对TMA的阐述。
 
 # 1. TMA Load
 TMA load copies data from GMEM into SMEM. In this section, we demonstrate how to write a kernel that uses TMA load for this goal. A kernel that uses TMA load is quite different from a kernel that uses other memory copy methods, so we will first show how to write such a kernel for a simple example task. Then, we will explain the involved concepts.
