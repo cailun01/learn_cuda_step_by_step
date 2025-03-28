@@ -1,4 +1,5 @@
 # 学习CUDA的难点
++ 典型的知识的诅咒（The Curse of Knowledge）
 + 教材问题
     + 教材内容陈旧，很多教材还在讲CUDA 9
     + 基本不讲解Tensor Core编程、NCCL

@@ -32,6 +32,9 @@ CUDA支持expf以及其他数学函数，但在CUDA中有几个需要注意的�
 ref:
 https://forums.developer.nvidia.com/t/the-float-and-float4-types-in-cuda/65061
 
+cuda编程中，转为float4是什么？ - 有了琦琦的棍子的回答 - 知乎
+https://www.zhihu.com/question/574968879/answer/3005751704
+
 ## lane
 > Threads within a warp are referred to as lanes, and may have an index between 0 and warpSize-1 (inclusive)
 
@@ -86,3 +89,13 @@ warp内的线程被称为通道（lanes），它们的索引范围是从0到warp
 通义APP的回答：
 > 蝶形寻址模式（butterfly addressing pattern）是一种特定的数据访问和处理模式，常用于并行计算和高效算法实现中，特别是在执行如快速傅里叶变换（FFT）、树形归约（tree reduction）以及广播操作时。这种模式的名字来源于其在数据交换过程中形成的图形结构与蝴蝶翅膀的相似性。在蝶形寻址模式中，数据元素按照一定的规则进行配对和交换。具体来说，在每一步迭代中，每个元素会根据其当前索引和一个步长值或掩码来确定与其配对的另一个元素，并进行数据交换或合并操作。随着迭代过程的发展，这些配对关系形成了类似蝴蝶翅膀的交叉图案，因此得名“蝶形”。以CUDA编程中的`__shfl_xor_sync()`函数为例，该函数可以通过指定laneMask来进行按位异或操作，从而确定源通道ID，实现了类似于蝶形寻址的数据交换模式。这种方式非常适合于实现并行前缀和（parallel prefix sum）、树形归约等需要层次化、并行化数据交换和处理的算法。通过蝶形寻址模式，可以在保持高性能的同时简化复杂算法的实现过程。
 
+## thread divergence
+
+GPU 硬件层次和调度方式 - Captain Jack的文章 - 知乎
+https://zhuanlan.zhihu.com/p/337947104
+
+> 由于 warp 内是完全一致的指令，所以如果 warp 里面有 if A else B 的分支会顺序执行（所有需要执行 A 内容的线程完成指令后，再跑需要执行 B 相关的指令，最后再执行后续的指令）。如果一个 warp 中实际 if else 的分叉比较多的话，就需要增加调度，增加等待概率（极限情况是 32 threads 的逻辑路径全不一样，那么在 warp 级别上来看就会有 32 倍的性能丢失）。
+
+https://www.cnblogs.com/hellobb/p/10695915.html
+
+> 因为一个warp中的所有线程在执行到if语句时，就会出现分裂，如果大家都是执行的相同的分支，那也没什么，但但凡有一个线程执行另一个分支，那么整个warp会把两个分支都执行一遍，然后每个线程扔掉它们各自不需要的结果，这种现象称为thread divergence

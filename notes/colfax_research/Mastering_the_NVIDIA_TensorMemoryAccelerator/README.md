@@ -66,12 +66,12 @@ The lines that create gmem_layout, gmem_tensor, and smem_tensor simply use basic
 创建gmem_layout、gmem_tensor和smem_tensor的这几行代码只是使用了基本的CuTe概念，因此我们建议读者参考相关的[CuTe教程](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/media/docs/cute/03_tensor.md)以回顾这些内容。这里，我们将重点解释tma_load对象。这个对象是`cute::TiledCopy`的一个实例，它持有信息并实现了执行CTA范围复制操作的方法。在代码片段中，tma_load对象通过cute::make_tma_copy函数的[显式默认值](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/atom/copy_traits_sm90_tma.hpp#L1206-L1217)创建。这个函数的完整实现有一些细微之处，我们将在本博客文章后面讨论`MULTICAST`时深入探讨，但是对于大多数使用场景，比如我们的示例任务，显式默认值已经足够。我们建议使用显式默认值以避免不必要的复杂性（以及潜在的错误）。
 
 Let’s look into the signature that we used for make_tma_copy:
-让我们看一下我们用于make_tma_copy的签名：
+让我们看一下我们调用make_tma_copy的签名：
 ```cpp
 // create the TMA object
 auto tma_load = make_tma_copy(SM90_TMA_LOAD{}, gmem_tensor, smem_layout);
 ```
-+ Its last two arguments are gmem_tensor and smem_layout. Under the hood, make_tma_copy uses this information to create a TmaDescriptor, which is just an alias for [CUtensorMap](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_desc.hpp#L178). This descriptor object is used inside the TMA kernel. (它的最后两个参数是gmem_tensor和smem_layout。实际上，make_tma_copy使用这些信息来创建一个TmaDescriptor，这是CUtensorMap的别名。这个描述符对象在TMA内核中使用。)
++ Its last two arguments are gmem_tensor and smem_layout. Under the hood, make_tma_copy uses this information to create a TmaDescriptor, which is just an alias for [CUtensorMap](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_desc.hpp#L178). This descriptor object is used inside the TMA kernel. (它的最后两个参数是`gmem_tensor`和`smem_layout`。实际上，make_tma_copy使用这些信息来创建一个TmaDescriptor，这是CUtensorMap的别名。这个描述符对象在TMA内核中使用。)
 + Its first argument is an instance of [SM90_TMA_LOAD](https://github.com/NVIDIA/cutlass/blob/637b15906358191cb4238af419d408a65819d7ec/include/cute/arch/copy_sm90_tma.hpp#L269). This object dispatches the copy operation to the desired cp.async.bulk.tensor PTX call, which we will go into deeper in the third section below. (它的第一个参数是一个SM90_TMA_LOAD的实例。此对象将复制操作分派到所需的`cp.async.bulk.tensor` PTX调用，我们将在下面的第三部分深入探讨这一点。)
 
 
@@ -169,7 +169,7 @@ We have left out lines 20, 22, and 30, all of which involve the uint64_t variabl
 2. We both perform an arrive-on operation and set the expected transaction count for the mbarrier object on line 22 with the CuTe method set_barrier_transaction_bytes, which wraps the PTX instruction mbarrier.arrive.expect_tx.shared::cta.b64. The transaction count is set to equal the number of bytes transferred by the TMA load, which we compute on line 4. （我们在第22行使用CuTe方法set_barrier_transaction_bytes执行到达操作并设置mbarrier对象的预期事务计数，此方法封装了PTX指令mbarrier.arrive.expect_tx.shared::cta.b64。事务计数设置为等于TMA加载传输的字节数，在第4行我们计算了这个值。）
 3. On lines 25-27, the copy instruction, which dispatches to the desired flavor of cp.async.bulk.tensor, always has for its completion mechanism mbarrier::complete_tx::bytes with the provided mbarrier object. （在第25到27行，复制指令总是通过提供的mbarrier对象完成机制mbarrier::complete_tx::bytes来调度到所需的cp.async.bulk.tensor版本。）
 
-4. On line 30, we execute the wait operation on the mbarrier object. Note that all threads wait on the mbarrier, in contrast to only thread 0 arriving at the mbarrier, and the invocation of __syncthreads() is necessary prior to the wait_barrier to resolve the thread divergence. Here, wait_barrier wraps the PTX instruction mbarrier.try_wait.parity.shared::cta.b64. The try_wait qualifier (as opposed to test_wait) indicates that the wait is a blocking instruction. The parity qualifier, whose use entails providing a phase bit, indicates that the thread sleeps until that phase bit of the mbarrier flips. Because this is the first use of the mbarrier post-initialization to track completion, we supply 0 as the phase. If we were doing another TMA load, we would then have to flip the phase to reuse the mbarrier. In general, the [CUTLASS Pipeline APIs](https://github.com/NVIDIA/cutlass/blob/v3.8.0/media/docs/pipeline.md) offer a higher-level way to handle the lifecycle of the mbarrier objects when doing a series of TMA loads, as one might do in a [software pipelining](https://github.com/NVIDIA/cutlass/blob/v3.8.0/media/docs/efficient_gemm.md#pipelining) scheme. （在第30行，我们在mbarrier对象上执行等待操作。注意，所有线程都在mbarrier上等待，与只有线程0到达mbarrier的情况相反，并且在wait_barrier之前调用__syncthreads()是必要的，以解决线程分歧。这里，wait_barrier封装了PTX指令mbarrier.try_wait.parity.shared::cta.b64。try_wait限定符（相对于test_wait）表示这是一个阻塞指令。parity限定符的使用需要提供一个阶段位，指示线程休眠直到mbarrier的该阶段位翻转。因为这是初始化后首次使用mbarrier跟踪完成，我们提供0作为阶段。如果我们进行另一项TMA加载，则必须翻转阶段以重用mbarrier。通常，CUTLASS Pipeline APIs在进行一系列TMA加载时提供了处理mbarrier对象生命周期的更高级方法，正如在一个软件流水线方案中可能做的那样。）
+4. On line 30, we execute the wait operation on the mbarrier object. Note that all threads wait on the mbarrier, in contrast to only thread 0 arriving at the mbarrier, and the invocation of __syncthreads() is necessary prior to the wait_barrier to resolve the thread divergence. Here, wait_barrier wraps the PTX instruction mbarrier.try_wait.parity.shared::cta.b64. The try_wait qualifier (as opposed to test_wait) indicates that the wait is a blocking instruction. The parity qualifier, whose use entails providing a phase bit, indicates that the thread sleeps until that phase bit of the mbarrier flips. Because this is the first use of the mbarrier post-initialization to track completion, we supply 0 as the phase. If we were doing another TMA load, we would then have to flip the phase to reuse the mbarrier. In general, the [CUTLASS Pipeline APIs](https://github.com/NVIDIA/cutlass/blob/v3.8.0/media/docs/pipeline.md) offer a higher-level way to handle the lifecycle of the mbarrier objects when doing a series of TMA loads, as one might do in a [software pipelining](https://github.com/NVIDIA/cutlass/blob/v3.8.0/media/docs/efficient_gemm.md#pipelining) scheme. （在第30行，我们在mbarrier对象上执行等待操作。注意，所有线程都在mbarrier上等待，与只有线程0到达mbarrier的情况相反，并且在wait_barrier之前调用__syncthreads()是必要的，以解决线程分歧(thread divergence)。这里，wait_barrier封装了PTX指令mbarrier.try_wait.parity.shared::cta.b64。try_wait限定符（相对于test_wait）表示这是一个阻塞指令。parity限定符的使用需要提供一个阶段位，指示线程休眠直到mbarrier的该阶段位翻转。因为这是初始化后首次使用mbarrier跟踪完成，我们提供0作为阶段。如果我们进行另一项TMA加载，则必须翻转阶段以重用mbarrier。通常，CUTLASS Pipeline APIs在进行一系列TMA加载时提供了处理mbarrier对象生命周期的更高级方法，正如在一个软件流水线方案中可能做的那样。）
 
 5. After wait_barrier, the memory consistency model furnishes us the following guarantee: the write to SMEM done by the TMA load is made visible to all threads that invoked the mbarrier wait (so in our example kernel, all threads in the CTA). （在wait_barrier之后，内存一致性模型为我们提供了以下保证：由TMA加载对SMEM的写入对所有调用了mbarrier等待的线程（因此在我们的示例内核中，CTA中的所有线程）都是可见的。）
 
@@ -301,7 +301,7 @@ asm volatile (
 Looking at this PTX instruction, we see many familiar concepts. For instance, gmem_int_desc refers to the coordinates kept in the TMA descriptor, while mbarrier::complete_tx::bytes and smem_int_mbar refer to the memory barrier. Note also that tensor.2d refers to the fact that we are copying a rank-2 tensor, i.e., a 2D matrix.
 查看这条PTX指令，我们可以看到许多熟悉的概念。例如，`gmem_int_desc`指的是保存在TMA描述符中的坐标，而`mbarrier::complete_tx::bytes`和`smem_int_mbar`指的是内存屏障。还需注意的是，`tensor.2d`表明我们正在复制一个秩为2的张量，即一个二维矩阵。
 
-It turns out that not only TMA load but all TMA operations are wrappers around certain cp.async.bulk instructions. The NVIDIA PTX documentation dedicates an entire section to discuss cp.async.bulk instructions, specifically their syntaxes and operands. We encourage readers to read that section and the references therein for a more thorough study of TMA operations, which cover a much larger scope than this blog post is intended to. Here, we will discuss two extensions of TMA that are exposed via these cp.async.bulk instructions.
+It turns out that not only TMA load but all TMA operations are wrappers around certain cp.async.bulk instructions. [The NVIDIA PTX documentation dedicates an entire section](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async-bulk) to discuss cp.async.bulk instructions, specifically their syntaxes and operands. We encourage readers to read that section and the references therein for a more thorough study of TMA operations, which cover a much larger scope than this blog post is intended to. Here, we will discuss two extensions of TMA that are exposed via these cp.async.bulk instructions.
 
 事实证明，不仅仅是TMA加载，所有TMA操作都是某些`cp.async.bulk`指令的封装。NVIDIA PTX文档专门用一个章节来讨论`cp.async.bulk`指令，特别是它们的语法和操作数。我们鼓励读者阅读那一章节及其引用文献，以便对TMA操作进行更深入的研究，这些内容的范围比这篇博客文章要广泛得多。在这里，我们将讨论通过这些`cp.async.bulk`指令暴露的TMA的两个扩展。
 
@@ -360,7 +360,7 @@ In the previous section, we have seen that studying PTX instructions allows us t
 
 To aid our understanding, we first take a look at the full syntax of cp.async.bulk.tensor:
 
-为了帮助理解，我们首先来看一下cp.async.bulk.tensor的完整语法：
+为了帮助理解，我们首先来看一下[cp.async.bulk.tensor](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-cp-async-bulk-tensor)的完整语法：
 
 ```
 // global -> shared::cluster:
@@ -388,7 +388,17 @@ Multicast refers to a situation where we have a tile in a GMEM tensor that we wa
 多播指的是我们有一个位于GMEM张量中的tile，想要将其复制到多个CTA的多个SMEM位置的情况。这种情况在GEMM内核（即矩阵乘法）中很常见，其中输入矩阵的列tile需要用于多个行tiles，反之亦然。在这种情况下，尽管TMA加载仍然完全可以胜任——我们只需向需要它的多个CTA提供相同的TMA描述符——但.multicast操作数允许我们保证L2缓存命中。
 
 Let’s consider an extension of the above TMA load example to one with multicast. To begin with, we need to define the cluster dimensions of our kernel to be non-trivial, since a requirement for a subset of CTAs to collectively participate in a TMA load multicast operation is that they belong to the same [(threadblock) cluster](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-c-programming-guide/index.html#thread-block-clusters). In order to keep things simple, we will just change the grid dimensions as so:
-让我们考虑将上述TMA加载示例扩展到包含多播的情况。首先，我们需要定义内核的集群维度为非平凡值，因为要求一部分CTA集体参与TMA加载多播操作的前提条件是它们属于同一个（线程块）集群。为了简化起见，我们将仅更改网格维度如下
+让我们考虑将上述TMA加载示例扩展到包含多播的情况。首先，我们需要定义内核的集群维度为非平凡值，因为要求一部分CTA集体参与TMA加载多播操作的前提条件是它们属于同一个（线程块）集群。
+
+non-trivial的含义：
+
+> 在计算机科学和数学领域，**"non-trivial"（非平凡的）** 是一个常见术语，通常表示某个对象、值或操作具有**实际意义**或**非默认状态**，而不是简单的、显而易见的或无效的情况。  
+• **"Non-trivial" 在这里指 "有意义的、非默认的集群维度"**，即：  
+  • 不能是 `(1,1,1)`（默认值，表示不启用集群功能）。  
+  • 必须是一个**实际可用的集群配置**（如 `(2,1,1)` 或 `(2,2,1)`），这样才能让多个线程块（CTAs）组成一个集群，并支持 TMA 多播操作。  
+
+
+为了简化起见，我们将仅更改网格维度如下:
 
 ```cpp
 // old grid dimensions and implicit trivial cluster dimensions
@@ -417,7 +427,7 @@ auto tma_load = make_tma_copy(SM90_TMA_LOAD_MULTICAST{},
 ```
 We write `_2{}` for the last parameter (the cluster size) to pass it as a compile-time constant, using the CuTe integer types provided for this purpose. In practice and more idiomatically, we would have defined the ClusterShape type prior (in our case, to be Shape<_1,_1,_2>) and then write size<2>ClusterShape{} for that parameter.
 
-我们将最后一个参数（集群大小）写作_2{}，并将其作为编译时常量传递，这里使用了CuTe为此目的提供的整数类型。实际上，更常见的方式是事先定义ClusterShape类型（在我们的情况下，设置为Shape<_1,_1,_2>），然后对该参数使用size<2>ClusterShape{}。
+我们将最后一个参数（集群大小）写作`_2{}`，并将其作为编译时常量传递，这里使用了CuTe为此目的提供的整数类型。实际上，更常见的方式是事先定义ClusterShape类型（在我们的情况下，设置为Shape<_1,_1,_2>），然后对该参数使用size<2>ClusterShape{}。
 
 We then change the kernel code as follows:
 
@@ -463,25 +473,20 @@ void tma_load_kernel(__grid_constant__ const TmaLoad tma_load,
   wait_barrier(tma_load_mbar, /* phase */ 0);
  
   // after this line, the TMA load is finished
- 
   cute::cluster_sync();
 }
 ```
 We have highlighted the relevant changes. First, we now need to track the internal index of the CTA within its cluster, which we fetch via the CuTe method block_rank_in_cluster(). This returns the value of the special register %cluster_ctarank, which will take on values 0 and 1 in our example. For brevity, let us refer to this as the ctaid. We then have the following three modifications to the code to unpack:
 
-我们已经标出了相关的变化。首先，我们现在需要跟踪CTA在其集群内的内部索引，这通过CuTe方法block_rank_in_cluster()获取。该方法返回特殊寄存器%cluster_ctarank的值，在我们的例子中，这个值将是0和1。为了简洁起见，让我们称这个值为ctaid。然后，我们对代码进行了以下三个修改以便展开：
+我们已经标出了相关的变化。首先，我们现在需要跟踪CTA在其集群内的内部索引，这通过CuTe方法`block_rank_in_cluster()`获取。该方法返回特殊寄存器%cluster_ctarank的值，在我们的例子中，这个值将是0和1。为了简洁起见，让我们称这个值为ctaid。然后，我们对代码进行了以下三个修改以便展开：
 
-1. Additional cluster synchronization primitives.
-2. Use of the uint16 bitmask in the multicast operation.
-3. Use of the ctaid in determining the slice of the TiledCopy object used to partition the GMEM and SMEM tensors.
-
-1. 增加了集群同步原语。
-2. 在多播操作中使用uint16位掩码。
-3. 使用ctaid来确定用于划分GMEM和SMEM张量的TiledCopy对象的切片。
+1. Additional cluster synchronization primitives. (增加了集群同步原语。)
+2. Use of the uint16 bitmask in the multicast operation. (在多播操作中使用uint16位掩码。)
+3. Use of the ctaid in determining the slice of the TiledCopy object used to partition the GMEM and SMEM tensors. (使用ctaid来确定用于划分GMEM和SMEM张量的TiledCopy对象的切片。)
 
 For (1), we use the CuTe method cluster_sync(), which does both a cluster barrier arrive and wait operation in sequence. We insert this in two places: in lines 7-8 we use cluster_sync() together with a fence to ensure cluster-wide visibility of the mbarrier initialization, and on line 41 we use another cluster_sync() to ensure that one of the two CTAs in the cluster doesn’t exit prematurely while the other is still waiting for the multicast load to complete. In general, there would be compute done on the data loaded into SMEM, and the last cluster_sync() would appear at the very end of the kernel code.
 
-对于（1），我们使用CuTe方法cluster_sync()，它依次执行集群屏障到达和等待操作。我们在两个地方插入这个方法：在第7到第8行，我们结合使用cluster_sync()和一个栅栏（fence）以确保mbarrier初始化在整个集群中的可见性；在第41行，我们使用另一个cluster_sync()以确保集群中的两个CTA之一不会在另一个CTA仍在等待多播加载完成时提前退出。通常，在加载到SMEM的数据上会进行一些计算，最后一个cluster_sync()将出现在内核代码的最末尾。
+对于（1），我们使用CuTe方法`cluster_sync()`，它依次执行集群屏障到达和等待操作。我们在两个地方插入这个方法：在第7到第8行，我们结合使用cluster_sync()和一个栅栏（fence）以确保mbarrier初始化在整个集群中的可见性；在第41行，我们使用另一个cluster_sync()以确保集群中的两个CTA之一不会在另一个CTA仍在等待多播加载完成时提前退出。通常，在加载到SMEM的数据上会进行一些计算，最后一个cluster_sync()将出现在内核代码的最末尾。
 
 For (2), we pass a uint16 bitmask to the copy operation to specify which CTAs will participate in the TMA multicast load. The bits set to 1 in the mask indicate which CTAs are active, with a maximum of 16 CTAs in a cluster (maximum nonportable size) and the position of the bit corresponding to the ctaid. Thus, in our example, by setting tma_mcast_mask to 0b11 we specify that both CTAs in the cluster will participate.
 对于（2），我们将一个uint16位掩码传递给复制操作，以指定哪些CTA将参与TMA多播加载。掩码中设置为1的位指示了哪些CTA是活动的，一个集群中最多有16个CTA（最大不可移植大小），位的位置对应于ctaid。因此，在我们的例子中，通过将tma_mcast_mask设置为0b11，我们指定了集群中的两个CTA都将参与。
@@ -563,5 +568,5 @@ We started by providing an overview of TMA and went into how a user can invoke t
 We left out a few important topics such as supported swizzling modes for TMA and the ability for TMA to copy GMEM to SMEM in an **interleaved** format, permuting strides outside the contiguous dimension. These are important when using TMA in conjunction with the Warpgroup Matrix-Multiply-Accumulate (WGMMA) instructions, also new to the Hopper architecture, in order to load tensor data in a memory format compatible with WGMMA. We will explain these points when we discuss Hopper-based GEMM in a future post.
 我们省略了一些重要主题，比如TMA支持的swizzling模式，以及TMA能够以交错格式将GMEM复制到SMEM的能力，即在非连续维度之外置换步幅。当TMA与Warpgroup矩阵乘累加（WGMMA）指令一起使用时，这些特性非常重要，后者也是Hopper架构中的新成员，旨在以与WGMMA兼容的内存格式加载张量数据。在讨论基于Hopper的GEMM时，我们将在未来的文章中解释这些要点。
 
-Lastly, fully-worked out examples of the kernels discussed in this blog post can be found on our Colfax Research GitHub repository.
+Lastly, fully-worked out examples of the kernels discussed in this blog post can be found on our Colfax Research [GitHub repository](https://github.com/ColfaxResearch/cfx-article-src/tree/master/tma).
 最后，本文中讨论的内核的完整示例可以在我们的Colfax Research GitHub仓库中找到。
