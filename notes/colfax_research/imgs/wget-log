@@ -1,0 +1,11 @@
+--2025-03-29 11:40:59--  https://i0.wp.com/research.colfax-intl.com/wp-content/uploads/2024/08/Pipeline-2-stages-1.png?w=707
+Resolving i0.wp.com (i0.wp.com)... 192.0.77.2
+Connecting to i0.wp.com (i0.wp.com)|192.0.77.2|:443... connected.
+HTTP request sent, awaiting response... 200 OK
+Length: 7286 (7.1K) [image/png]
+Saving to: ‘Pipeline-2-stages-1.png?w=707’
+
+Pipeline-2-stages-1.png?w=707                            0%[                                                                                                                            ]       0  --.-KB/s               Pipeline-2-stages-1.png?w=707                           29%[===================================>                                                                                        ]   2.07K  --.-KB/s               Pipeline-2-stages-1.png?w=707                          100%[===========================================================================================================================>]   7.12K  6.06KB/s    in 1.2s    
+
+2025-03-29 11:41:04 (6.06 KB/s) - ‘Pipeline-2-stages-1.png?w=707’ saved [7286/7286]
+
