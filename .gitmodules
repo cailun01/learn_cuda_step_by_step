@@ -22,3 +22,6 @@
 [submodule "third-party/CUDA-Learn-Notes"]
 	path = third-party/CUDA-Learn-Notes
 	url = https://github.com/DefTruth/CUDA-Learn-Notes
+[submodule "third-party/parallel_prefix_sum"]
+	path = third-party/parallel_prefix_sum
+	url = https://github.com/li199603/parallel_prefix_sum
