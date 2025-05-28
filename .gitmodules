@@ -25,3 +25,6 @@
 [submodule "third-party/parallel_prefix_sum"]
 	path = third-party/parallel_prefix_sum
 	url = https://github.com/li199603/parallel_prefix_sum
+[submodule "third-party/CUDA-GEMM-Optimization"]
+	path = third-party/CUDA-GEMM-Optimization
+	url = https://github.com/leimao/CUDA-GEMM-Optimization
