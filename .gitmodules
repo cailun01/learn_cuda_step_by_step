@@ -31,6 +31,6 @@
 [submodule "third-party/CUDA-Demo"]
 	path = third-party/CUDA-Demo
 	url = https://github.com/XiaoDiandian-623/CUDA-Demo
-[submodule "aryagxr_cuda"]
-	path = aryagxr_cuda
+[submodule "third-party/aryagxr_cuda"]
+	path = third-party/aryagxr_cuda
 	url = https://github.com/aryagxr/cuda
