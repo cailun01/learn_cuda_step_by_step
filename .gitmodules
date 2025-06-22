@@ -28,3 +28,9 @@
 [submodule "third-party/CUDA-GEMM-Optimization"]
 	path = third-party/CUDA-GEMM-Optimization
 	url = https://github.com/leimao/CUDA-GEMM-Optimization
+[submodule "third-party/CUDA-Demo"]
+	path = third-party/CUDA-Demo
+	url = https://github.com/XiaoDiandian-623/CUDA-Demo
+[submodule "aryagxr_cuda"]
+	path = aryagxr_cuda
+	url = https://github.com/aryagxr/cuda
