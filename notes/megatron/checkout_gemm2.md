@@ -1,13 +1,14 @@
-# 请比较_checkpointed_forward_discard_gemm2相对于_checkpointed_forward的不同点。
+# 讲解思路
+如何复用原有的 checkpoint_handler ？
+新写的代码，在哪处被使用？
 
-好的，我们来详细比较一下 `_checkpointed_forward_discard_gemm2` 和 `_checkpointed_forward` 这两个函数的不同点。
+# 比较_checkpointed_forward_discard_gemm2相对于_checkpointed_forward的不同点。
 
 从根本上说，`_checkpointed_forward` 实现的是**通用**的激活重计算（Activation Checkpointing），而 `_checkpointed_forward_discard_gemm2` 是一个**为混合专家模型（MoE）设计的、更激进的内存优化版本**。
 
 它们的核心区别在于**如何处理MoE层中的MLP模块**，以最大化地节省显存。
 
 下面是详细的对比：
-
 
 ---
 
@@ -142,7 +143,7 @@ class GroupedMLP(torch.nn.Module):
 #### 1. 初始化 (`__init__`)
 
 ```python
-// megatron/core/tensor_parallel/random.py
+#  megatron/core/tensor_parallel/random.py
 532→ def __init__(self, fp8=None, gemm2_handle=None):
 541→   self.gemm2_handle = gemm2_handle
 ```
@@ -163,7 +164,7 @@ class GroupedMLP(torch.nn.Module):
 这是最关键的步骤，紧跟在 `checkpoint()` 调用之后：
 
 ```python
-// megatron/core/transformer/transformer_block.py
+# megatron/core/transformer/transformer_block.py
 615→ self.discard_gemm2_checkpoint.discard_output_and_register_recompute(
     hidden_states, gemm2_grad_fn, gemm2_handle, m_splits=tokens_per_expert
   )
@@ -174,7 +175,7 @@ class GroupedMLP(torch.nn.Module):
 a. **保存关键信息**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   627→ self.gemm2_grad_fn = gemm2_grad_fn
   628→ self.gemm2_handle = gemm2_handle
   629→ self.m_splits = m_splits
@@ -184,7 +185,7 @@ a. **保存关键信息**:
 b. **丢弃GEMM2的输入**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   638→ self.discard_gemm2_inputmats()
   ```
 
@@ -193,7 +194,7 @@ b. **丢弃GEMM2的输入**:
 c. **丢弃Checkpoint的输出**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   635→ output.untyped_storage().resize_(0)
   ```
 
@@ -202,7 +203,7 @@ c. **丢弃Checkpoint的输出**:
 d. **注册反向钩子**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   644→ hook_tensor.register_hook(self._recompute)
   ```
 
@@ -216,7 +217,7 @@ d. **注册反向钩子**:
 a. **重计算Checkpoint的输出**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   577→ outputs = self.run_function(*self.ctx.saved_tensors)
   ```
 
@@ -227,7 +228,7 @@ a. **重计算Checkpoint的输出**:
 b. **关键步骤：重新创建并赋值GEMM2的输入**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   586→ self._create_and_assign_gemm2_inputmats(outputs[0], self.gemm2_handle, self.m_splits)
   ```
 
@@ -239,7 +240,7 @@ b. **关键步骤：重新创建并赋值GEMM2的输入**:
 c. **恢复Checkpoint的输出**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   590→ for output, recomputation_output in zip(self.outputs, outputs):
   594→   output.untyped_storage().copy_(recomputation_output.untyped_storage())
 
@@ -281,7 +282,7 @@ c. **恢复Checkpoint的输出**:
 我们来逐行分析 `create_quantizers` 函数的实现：
 
 ```python
-// megatron/core/ant/checkpointing.py
+# megatron/core/ant/checkpointing.py
 14→ def create_quantizers(gemm2_handle): # pragma: no cover
 ```
 
@@ -381,7 +382,7 @@ c. **恢复Checkpoint的输出**:
 
 ```python
 
-// megatron/core/ant/checkpointing.py
+# megatron/core/ant/checkpointing.py
 40→ def create_inputmats(gemm2_handle, inp, in_features, m_splits, input_quantizers, is_grad_enabled=True, weight_requires_grad=True): # pragma: no cover
 ```
 
@@ -497,7 +498,7 @@ c. **恢复Checkpoint的输出**:
 
 
 ```python
-// megatron/core/transformer/transformer_block.py
+# megatron/core/transformer/transformer_block.py
 559→ def checkpoint_handler(forward_func, discard_gemm2=False, gemm2_handle=None):
 560→   """Determines whether to use the `te_checkpoint` or `tensor_parallel.checkpoint`"""
 561→   if self.config.fp8:
@@ -532,7 +533,7 @@ c. **恢复Checkpoint的输出**:
 
 
 ```python
-// megatron/core/transformer/transformer_block.py
+# megatron/core/transformer/transformer_block.py
 
 600→ activation_with_probs, ... = checkpoint_handler(
 601→   custom_discard_gemm2(layer_idx, ...), # <--- 这是 forward_func
@@ -550,31 +551,17 @@ c. **恢复Checkpoint的输出**:
 
 -  这些 `custom` 函数**也不会**去调用 `checkpoint_handler`。
 
-
-
 ### 总结
-
-
 
 整个控制流程是线性的，而非递归的：
 
-
-
 1. 外部代码（`_checkpointed_forward` 或 `_checkpointed_forward_discard_gemm2`）决定要 checkpoint 哪段代码。
-
 2. 它将这段代码包装成一个函数（例如 `custom_forward`）。
-
 3. 它调用 `checkpoint_handler`，并将 `custom_forward` 作为参数传递进去。
-
 4. `checkpoint_handler` 作为一个分发器，根据配置选择一个具体的 checkpoint 实现（如 `te_checkpoint`），然后调用它，并将 `custom_forward` 再次作为参数传递。
-
 5. 底层的 checkpoint 实现（如 `te_checkpoint`）负责保存上下文，并执行 `custom_forward`。
 
-
-
 在这个流程中，没有任何一个环节会反过来再次调用 `checkpoint_handler`，因此它**不是递归的**。
-
-
 
 # self.gemm2_grad_fn.saved_tensors是什么东西？
 
@@ -641,7 +628,7 @@ c. **恢复Checkpoint的输出**:
 1. **`discard_gemm2_inputmats()`**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   611→ inputmats = self.gemm2_grad_fn.saved_tensors[:self.gemm2_handle.num_gemms]
   614→ inputmats[i].clear()
   ```
@@ -653,14 +640,14 @@ c. **恢复Checkpoint的输出**:
 2. **`_create_and_assign_gemm2_inputmats()`**:
 
   ```python
-  // megatron/core/tensor_parallel/random.py
+  # megatron/core/tensor_parallel/random.py
   604→ inputmats = create_inputmats(...)
   606→ self.gemm2_grad_fn.saved_tensors[:self.gemm2_handle.num_gemms] = inputmats
   ```
 
   -  在反向传播的 `_recompute` 阶段，它调用 `create_inputmats` **重新生成**了那些被丢弃的输入激活。
 
-  -  然后，它通过切片赋值 `saved_tensors[:num_gemms] = ...`，把新生成的输入激活**“塞”回** `saved_tensors` 元组中原来的位置。这是一个非常巧妙的操作，因为它直接修改了 autograd 引擎的内部状态。
+  -  然后，它通过切片赋值 `saved_tensors[:num_gemms] = ...`，把新生成的输入激活 **“塞”回** `saved_tensors` 元组中原来的位置。这是一个非常巧妙的操作，因为它直接修改了 autograd 引擎的内部状态。
 
 
 
@@ -678,7 +665,7 @@ c. **恢复Checkpoint的输出**:
 ### 1. `discard_gemm2_inputmats` 的具体功能
 
 ```python
-// megatron/core/tensor_parallel/random.py
+# megatron/core/tensor_parallel/random.py
 611→ def discard_gemm2_inputmats(self):
 612→   inputmats = self.gemm2_grad_fn.saved_tensors[:self.gemm2_handle.num_gemms]
 613→   for i in range(self.gemm2_handle.num_gemms):
@@ -707,7 +694,7 @@ c. **恢复Checkpoint的输出**:
 
 
 ```python
-// megatron/core/tensor_parallel/random.py
+# megatron/core/tensor_parallel/random.py
 637→ if self.gemm2_grad_fn is not None:
 638→   self.discard_gemm2_inputmats()
 ```
@@ -810,7 +797,7 @@ c. **恢复Checkpoint的输出**:
 -  **执行 GEMM2**:
 
   ```python
-  // transformer_block.py
+  # transformer_block.py
   614→ hidden_states, gemm2_grad_fn = layer.fine_grained_forward_gemm2(...)
   ```
   -  这里，代码**在 checkpoint 区域之外**，使用上一步返回的 `activation_with_probs` 作为输入，调用 `layer.fine_grained_forward_gemm2` 来执行 GEMM2 的计算。
@@ -820,7 +807,7 @@ c. **恢复Checkpoint的输出**:
 -  **丢弃与注册**:
 
   ```python
-  // transformer_block.py
+  # transformer_block.py
   615→ self.discard_gemm2_checkpoint.discard_output_and_register_recompute(
       hidden_states, gemm2_grad_fn, gemm2_handle, m_splits=tokens_per_expert
     )
@@ -902,7 +889,7 @@ c. **恢复Checkpoint的输出**:
 
 # 你提到了_create_and_assign_gemm2_inputmats，说说它的功能是什么，是如何实现的？利用了pytorch的哪些属性。
 
-好的，`_create_and_assign_gemm2_inputmats` 是 `discard gemm2` 机制在反向传播阶段的核心执行者。它的功能正如其名：**创建（Create）** `gemm2` 的输入矩阵，并**赋值（Assign）**给 `gemm2` 的梯度函数。
+好的，`_create_and_assign_gemm2_inputmats` 是 `discard gemm2` 机制在反向传播阶段的核心执行者。它的功能正如其名：**创建（Create）** `gemm2` 的输入矩阵，并 **赋值（Assign）** 给 `gemm2` 的梯度函数。
 
 这个函数在 `_recompute` 钩子被触发后调用，是连接“重计算”和“梯度计算”的关键桥梁。
 
@@ -920,7 +907,7 @@ c. **恢复Checkpoint的输出**:
 我们来逐行分析它的实现：
 
 ```python
-// megatron/core/tensor_parallel/random.py
+# megatron/core/tensor_parallel/random.py
 602→ def _create_and_assign_gemm2_inputmats(self, inp, gemm2_handle, m_splits): # pragma: no cover
 ```
 -  接收 `_recompute` 重新计算出的激活 `inp`，以及 `gemm2_handle` 和 `m_splits`。
