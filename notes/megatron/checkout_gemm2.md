@@ -2,6 +2,22 @@
 如何复用原有的 checkpoint_handler ？
 新写的代码，在哪处被使用？
 
+把 mlp 层拆分：
+1、fc1 + 激活函数。
+2、fc2，不仅返回输出，还返回输出的 grad_fn
+
+把 moe layer 层拆分
+原来是 router + permute + expert + unpermute
+拆分：
+1、forward_without_fc2: router + permute + expert_fc1_swiglu
+2、forward_fc2: expert_fc2 + unpermute
+
+在 forward_fc2 计算完毕后，释放它的 input，把它的 output 挂上 hook。
+释放 input 的方法：可以拿到 forward_fc2 output 的 grad_fn，grad_fn 的 saved_tensors 中能拿到 input，
+
+反向传播时，到 forward_fc2 output 的梯度算完后，会激发 hook 函数。hook 函数会对 forward_without_fc2 做重计算，得到 forward_fc2 的 input，然后再把 input 放入 grad_fn 的 save_for_backend 中。
+
+
 # 比较_checkpointed_forward_discard_gemm2相对于_checkpointed_forward的不同点。
 
 从根本上说，`_checkpointed_forward` 实现的是**通用**的激活重计算（Activation Checkpointing），而 `_checkpointed_forward_discard_gemm2` 是一个**为混合专家模型（MoE）设计的、更激进的内存优化版本**。
