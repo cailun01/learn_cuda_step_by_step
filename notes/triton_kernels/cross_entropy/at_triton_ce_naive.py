@@ -31,7 +31,7 @@ def cross_entropy_fwd_kernel(
     label_idx = tl.load(labels_ptr + row_idx)
     logits = tl.load(logits_ptr + col_offsets, mask=col_offsets < n_cols, other=-float("inf")).to(tl.float32)
     max_logits = tl.max(logits, 0)
-    lse = tl.log(tl.sum(tl.exp(logits - max_logits), 0)) + max_logits
+    lse = tl.log(tl.sum(tl.exp(logits - max_logits), dim=0)) + max_logits
     tl.store(lse_ptr + col_block_idx * n_rows + row_idx, lse)
     if label_idx == ignored_index:
         loss = 0.0
@@ -93,7 +93,17 @@ class CrossEntropyLoss(torch.autograd.Function):
         # Set these similar to https://github.com/openai/triton/blob/main/python/tutorials/02-fused-softmax.py
         MAX_BLOCK_SIZE = 64 * 1024
         BLOCK_SIZE = min(triton.next_power_of_2(n_cols), MAX_BLOCK_SIZE)
-        num_warps = 4 if BLOCK_SIZE < 2048 else (8 if BLOCK_SIZE < 8192 else (16 if BLOCK_SIZE < 128 * 1024 else 32))
+        if BLOCK_SIZE < 2048:
+            num_warps = 4
+        elif BLOCK_SIZE < 8192:
+            num_warps = 8
+        elif BLOCK_SIZE < 128 * 1024:
+            num_warps = 16
+        else:
+            num_warps = 32
+        # num_warps = 4 if BLOCK_SIZE < 2048 else 8
+        # kernel[(1,)](a, a.shape[0], a.shape[1], BLOCK_SIZE=BLOCK_SIZE)
+        # kernel[(1,)](a, a.shape[0], a.shape[1], BLOCK_SIZE=BLOCK_SIZE, num_warps=num_warps)
         # We may split the lse computation across multiple blocks, then do a reduction
         # lse(local_lse) to get the final LSE. This is faster for large n_cols (e.g., > 64k)
         # where having just one thread block processing more than 64k elements is slow.
@@ -147,7 +157,12 @@ class CrossEntropyLoss(torch.autograd.Function):
         dlogits = logits if ctx.inplace_backward else torch.empty_like(logits)
         n_rows, n_cols = logits.shape
         BLOCK_SIZE = min(triton.next_power_of_2(n_cols), 4 * 1024)
-        num_warps = 4 if BLOCK_SIZE < 2048 else (8 if BLOCK_SIZE < 8192 else 16)
+        if BLOCK_SIZE < 2048:
+            num_warps = 4
+        elif BLOCK_SIZE < 8192:
+            num_warps = 8
+        else:
+            num_warps = 16
         grid = lambda META: (n_rows, triton.cdiv(n_cols, META["BLOCK_SIZE"]))  # noqa
         # Need this, otherwise Triton tries to launch from cuda:0 and we get
         # ValueError: Pointer argument (at 0) cannot be accessed from Triton (cpu tensor?)

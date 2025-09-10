@@ -3,6 +3,51 @@ import triton
 import triton.language as tl
 from triton import jit
 
+
+@jit
+def _rms_norm_fwd_fused_no_loop(
+    X,  # pointer to the input
+    Y,  # pointer to the output
+    W,  # pointer to the weights
+    Rstd,  # pointer to the 1/std
+    stride,  # how much to increase the pointer when moving by 1 row
+    N,  # number of columns in X
+    eps,  # epsilon to avoid division by zero
+    BLOCK_SIZE: tl.constexpr,
+):
+    # Map the program id to the row of X and Y it should compute.
+    row = tl.program_id(0)
+    Y += row * stride
+    X += row * stride
+
+    # Define the block of columns to process. Since BLOCK_SIZE >= N, one block is enough.
+    cols = tl.arange(0, BLOCK_SIZE)
+    mask = cols < N
+
+    # Load the input row x once.
+    x = tl.load(X + cols, mask=mask, other=0.0).to(tl.float32)
+
+    # Compute variance.
+    # The mask ensures that out-of-bounds values are loaded as 0, so their square is also 0.
+    # tl.sum correctly sums up the squares of the valid elements up to N.
+    var = tl.sum(x * x, axis=0) / N
+    rstd = 1 / tl.sqrt(var + eps)
+
+    # Write rstd
+    tl.store(Rstd + row, rstd)
+
+    # Load weights
+    # Masking ensures out-of-bounds elements are 0, which won't affect the result.
+    w = tl.load(W + cols, mask=mask)
+
+    # Normalize and multiply by weights
+    x_hat = x * rstd
+    y = x_hat * w
+
+    # Write output
+    tl.store(Y + cols, y, mask=mask)
+
+
 @jit
 def _rms_norm_fwd_fused(
     X,  # pointer to the input
@@ -67,8 +112,9 @@ def _rms_norm_bwd_dx_fused(
     mask = cols < N
     x = tl.load(X + cols, mask=mask, other=0).to(tl.float32)
     dy = tl.load(DY + cols, mask=mask, other=0).to(tl.float32)
-    rstd = tl.load(Rstd + row)
     w = tl.load(W + cols, mask=mask, other=0).to(tl.float32)
+    rstd = tl.load(Rstd + row)
+    
     wdy = w * dy
     xhat = x * rstd
     xhat = tl.where(mask, xhat, 0.0)
@@ -133,6 +179,7 @@ class AtorchRmsNormFunc(torch.autograd.Function):
         M, N = x_arg.shape
         rstd = torch.empty((M,), dtype=torch.float32, device="cuda")
         # Less than 64KB per feature: enqueue fused kernel
+        # element_size() returns the size in bytes of an individual element
         MAX_FUSED_SIZE = 65536 // x.element_size()
         BLOCK_SIZE = min(MAX_FUSED_SIZE, triton.next_power_of_2(N))
         if N > BLOCK_SIZE:
