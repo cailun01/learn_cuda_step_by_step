@@ -263,10 +263,10 @@ class AtorchRmsNorm(torch.nn.Module):
     def __init__(self, hidden_size, eps=1e-06, dtype=torch.float32):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.ones(hidden_size, dtype=dtype))
-        self.variance_epsilon = eps
+        self.eps = eps
 
     def forward(self, x):
-        return AtorchRmsNormFunc.apply(x, self.weight, self.variance_epsilon)
+        return AtorchRmsNormFunc.apply(x, self.weight, self.eps)
 
 
 class LlamaRMSNorm(torch.nn.Module):
@@ -276,14 +276,14 @@ class LlamaRMSNorm(torch.nn.Module):
         """
         super().__init__()
         self.weight = torch.nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
+        self.eps = eps
 
     def forward(self, hidden_states):
         input_dtype = hidden_states.dtype
         hidden_states = hidden_states.to(torch.float32)
         variance = hidden_states.pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
+        hidden_states = hidden_states * torch.rsqrt(variance + self.eps)
         return self.weight * hidden_states.to(input_dtype)
 
     def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+        return f"{tuple(self.weight.shape)}, eps={self.eps}"

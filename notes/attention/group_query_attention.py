@@ -12,13 +12,13 @@ def update_kv_cache(key_states: torch.Tensor, value_states: torch.Tensor):
 
 
 def repeat_kv(hidden_states: torch.Tensor, n_rep: Optional[int] = 1):
-    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
+    batch, num_kv_heads, slen, head_dim = hidden_states.shape
     if n_rep == 1:
         return hidden_states
     hidden_states = hidden_states[:, :, None, :, :].expand(
-        batch, num_key_value_heads, n_rep, slen, head_dim
+        batch, num_kv_heads, n_rep, slen, head_dim
     )
-    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
+    return hidden_states.reshape(batch, num_kv_heads * n_rep, slen, head_dim)
 
 
 class GroupQueryAttention(nn.Module):
@@ -90,13 +90,13 @@ class GroupQueryAttention(nn.Module):
         # Softmax(Q @ K^T / sqrt(d_k))
         # attn: (bsz, num_heads, q_len, kv_len)
         attn_weights = (
-            torch.einsum("bhld, bhnd -> bhln", query_states, key_states) * self.scale
+            torch.matmul(query_states, key_states.transpose(-2, -1)) * self.scale
         )
         attn_weights = attn_weights.softmax(dim=-1)
 
         # A @ V
         # attn: (bsz, num_heads, q_len, head_dim)
-        attn_weights = torch.einsum("bhln, bhnd -> bhld", attn_weights, value_states)
+        attn_output = torch.matmul(attn_weights, value_states)
 
         # output: (bsz, q_len, hidden_size)
         attn_output = self.o_proj(
