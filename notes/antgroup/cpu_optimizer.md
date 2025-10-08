@@ -1,6 +1,6 @@
 # 简要概述HybridDeviceOptimizer的功能
-好的，根据您提供的代码，`HybridDeviceOptimizer` 的功能可以概括如下：
-这是一个**混合设备优化器**，其核心设计目标是在训练神经网络时，同时利用 GPU 和 CPU 的计算和存储资源，以**节省宝贵的 GPU 显存**。
+
+
 主要功能和特点包括：
 1.  **参数卸载 (Parameter Offloading):**
     *   它允许用户通过 `offload_fraction` 参数，将一部分模型参数及其优化器状态（如动量、方差等）从 GPU 卸载到 CPU 主存。
