@@ -894,7 +894,7 @@ tApA:  [True, True, True, True, ...]      # 是否在边界内
 
 要不要我给你出几道"命名解读题"练习一下？😊
 
-# predict含义
+# Predicate 含义
 非常好的问题！**Predicate（谓词/断言）** 是GPU编程中一个核心概念，理解它对优化CUDA kernel非常重要。
 
 ## 🎯 Predicate 是什么？
