@@ -61,9 +61,7 @@
 
 让我用最简单的语言给你解释这个GEMM kernel的执行流程！我会用**工厂流水线**来类比。
 
-[1 tool called]
-
-好的！让我用**超市购物流水线**来比喻这个GEMM kernel的执行流程：
+让我用**超市购物流水线**来比喻这个GEMM kernel的执行流程：
 
 ## 🏭 整体类比
 
@@ -87,7 +85,7 @@
 sA_layout = cute.make_layout(...)  # 133-136行
 sB_layout = cute.make_layout(...)  # 137-140行
 
-# 决定怎么搬货（从仓库到临时货架）
+# 决定怎么搬货（从仓库到临时货架，从GMEM到SMEM）
 tiled_copy_A = ...  # 200行
 tiled_copy_B = ...  # 201行
 
@@ -259,15 +257,11 @@ Stage 2: 下一批等待中
 - 线程如何分工（partition）？
 
 # API 整理
-非常好的问题！这确实是学习CuTeDSL的关键。让我给你系统地整理这个kernel中使用的所有API，**按功能分类**。
+非常好的问题！这确实是学习CuTeDSL的关键。让我给你系统地整理这个kernel中使用的所有API，**按功能分类**。让我给你做一个**完整的API索引**，按功能分类，带上每个API的位置和用途：
 
-[1 tool called]
+## CuTeDSL/CUTLASS API 完整索引
 
-太好了！让我给你做一个**完整的API索引**，按功能分类，带上每个API的位置和用途：
-
-## 📚 CuTeDSL/CUTLASS API 完整索引
-
-### 🎯 **一、Layout 构建 API**（描述数据在内存中的排列方式）
+### **一、Layout 构建 API**（描述数据在内存中的排列方式）
 
 | API | 功能 | 代码位置 | 用途示例 |
 |-----|------|---------|----------|
@@ -290,7 +284,7 @@ sB_layout = cute.make_layout(
 
 ---
 
-### 🔄 **二、Copy 相关 API**（数据搬运）
+### **二、Copy 相关 API**（数据搬运）
 
 | API | 功能 | 代码位置 | 底层指令 |
 |-----|------|---------|----------|
@@ -323,7 +317,7 @@ atom (原子操作)  →  tiled_copy (平铺)  →  copy (执行)
 
 ---
 
-### 🧮 **三、MMA（矩阵乘累加）API**
+### **三、MMA（矩阵乘累加）API**
 
 | API | 功能 | 代码位置 | 用途 |
 |-----|------|---------|------|
@@ -360,7 +354,7 @@ cute.gemm(
 
 ---
 
-### 🎨 **四、Tensor 操作 API**
+### **四、Tensor 操作 API**
 
 | API | 功能 | 代码位置 | 说明 |
 |-----|------|---------|------|
@@ -392,7 +386,7 @@ block(0,0)的tile: gA = (128, 8, 1024)
 
 ---
 
-### 🧩 **五、Partition API**（线程分工）
+### **五、Partition API**（线程分工）
 
 | API | 功能 | 代码位置 | 说明 |
 |-----|------|---------|------|
@@ -423,7 +417,7 @@ tBsB = thr_copy_B.partition_D(sB)
 
 ---
 
-### 🔧 **六、工具函数 API**
+### **六、工具函数 API**
 
 | API | 功能 | 代码位置 | 说明 |
 |-----|------|---------|------|
@@ -443,7 +437,7 @@ tApA[rest_v, m, 0] = cute.elem_less(
 
 ---
 
-### ⚡ **七、硬件指令 API**（Arch层）
+### **七、硬件指令 API**（Arch层）
 
 | API | 功能 | 代码位置 | 对应PTX指令 |
 |-----|------|---------|------------|
@@ -470,7 +464,7 @@ cute.arch.cp_async_wait_group(N)      # 等待，直到未完成的组 <= N
 
 ---
 
-### 🎭 **八、同步与Barrier API**
+### **八、同步与Barrier API**
 
 | API | 功能 | 代码位置 | 说明 |
 |-----|------|---------|------|
@@ -489,7 +483,7 @@ self.cta_sync_barrier.arrive_and_wait()
 
 ---
 
-### 🏗️ **九、编译与运行 API**
+### **九、编译与运行 API**
 
 | API | 功能 | 代码位置 | 说明 |
 |-----|------|---------|------|
@@ -517,7 +511,7 @@ compiled_fn = cute.compile[cute.GenerateLineInfo](
 
 ---
 
-### 🔢 **十、CUTLASS类型与工具 API**
+### **十、CUTLASS类型与工具 API**
 
 | API | 功能 | 代码位置 | 说明 |
 |-----|------|---------|------|
@@ -537,7 +531,7 @@ sB = smem.allocate_tensor(mB.element_type, sB_layout, 16)
 
 ---
 
-## 📊 API使用频率统计
+## API使用频率统计
 
 ```
 高频API (>10次):
@@ -555,7 +549,7 @@ sB = smem.allocate_tensor(mB.element_type, sB_layout, 16)
 
 ---
 
-## 🎯 API学习建议
+## API学习建议
 
 ### **第一阶段：必须掌握**（理解代码结构）
 1. `cute.make_layout()` - 理解内存布局
@@ -587,7 +581,7 @@ sB = smem.allocate_tensor(mB.element_type, sB_layout, 16)
 # 命名规律
 太好的问题！这些命名约定是CuTe/CUTLASS中**最重要但最容易被忽略**的部分。理解命名规则后，代码会立刻变得清晰很多！让我给你系统地整理：
 
-## 🏷️ CuTe命名约定完整指南
+## CuTe命名约定完整指南
 
 ### **核心规则：前缀表示数据所在的位置/作用域**
 
@@ -599,7 +593,7 @@ sB = smem.allocate_tensor(mB.element_type, sB_layout, 16)
 
 ---
 
-## 📍 **一、内存位置前缀**（最基础）
+## **一、内存位置前缀**（最基础）
 
 | 前缀 | 含义 | 全称 | 数据位置 | 示例 |
 |-----|------|------|---------|------|
@@ -636,7 +630,7 @@ gC = cute.local_tile(
 
 ---
 
-## 👤 **二、线程作用域前缀**
+## **二、线程作用域前缀**
 
 | 前缀 | 含义 | 说明 | 示例 |
 |-----|------|------|------|
@@ -668,7 +662,7 @@ thr_copy_A.partition_D(sA) → tAsA  (D=Destination, s=shared)
 
 ---
 
-## 🎯 **三、特殊用途前缀**
+## **三、特殊用途前缀**
 
 | 前缀 | 含义 | 用途 | 示例 |
 |-----|------|------|------|
@@ -728,7 +722,7 @@ tApA[rest_v, m, 0] = cute.elem_less(
 
 ---
 
-## 📚 **四、完整变量名解析表**
+## **四、完整变量名解析表**
 
 ### **A矩阵相关**
 | 变量名 | 完整含义 | 数据内容 |
@@ -766,7 +760,7 @@ tApA[rest_v, m, 0] = cute.elem_less(
 
 ---
 
-## 🎨 **五、命名模式可视化**
+## **五、命名模式可视化**
 
 ### **数据流与命名**
 ```
@@ -818,7 +812,7 @@ tApA[rest_v, m, 0] = cute.elem_less(
 
 ---
 
-## 💡 **六、记忆口诀**
+## **六、记忆口诀**
 
 ```
 m - Main输入（参数）
@@ -837,7 +831,7 @@ tCrA - 线程C用r算A
 
 ---
 
-## 🔍 **七、实际例子对照**
+## **七、实际例子对照**
 
 让我用一个具体例子说明：
 
@@ -875,7 +869,7 @@ tApA:  [True, True, True, True, ...]      # 是否在边界内
 
 ---
 
-## ✅ **八、快速检查清单**
+## **八、快速检查清单**
 
 看到变量名时，按这个顺序解读：
 1. **第一个字母**：数据在哪？(m/g/s/r)
@@ -895,9 +889,9 @@ tApA:  [True, True, True, True, ...]      # 是否在边界内
 要不要我给你出几道"命名解读题"练习一下？😊
 
 # Predicate 含义
-非常好的问题！**Predicate（谓词/断言）** 是GPU编程中一个核心概念，理解它对优化CUDA kernel非常重要。
+**Predicate（谓词/断言）** 是GPU编程中一个核心概念，理解它对优化CUDA kernel非常重要。
 
-## 🎯 Predicate 是什么？
+## Predicate 是什么？
 
 ### **简单定义**
 **Predicate = 一个布尔条件（True/False），用来控制某个操作是否真正执行**
@@ -909,7 +903,7 @@ tApA:  [True, True, True, True, ...]      # 是否在边界内
 
 ---
 
-## 🔍 为什么需要Predicate？
+## 为什么需要Predicate？
 
 ### **问题场景**
 假设你的矩阵是 **8200×8200**，但tile大小是 **128×128**：
@@ -936,7 +930,7 @@ Block 64:
 
 ---
 
-## 💻 代码中的Predicate实现
+## 代码中的Predicate实现
 
 ### **第一步：生成坐标Tensor**
 
@@ -1057,7 +1051,7 @@ for i in range(len(data)):
 
 ---
 
-## 🆚 Predicate vs 普通 if 语句
+## Predicate vs 普通 if 语句
 
 ### **方法1：普通if（不好）**
 ```python
@@ -1099,7 +1093,7 @@ Thread 31:   pred=False → copy不生效，但指令一样
 
 ---
 
-## 🎨 可视化Predicate的工作
+## 可视化Predicate的工作
 
 ### **场景：8200×8200矩阵，最后一个block**
 
@@ -1131,7 +1125,7 @@ tApA[thread_3] = [False, False, False, False]
 
 ---
 
-## 📊 代码中的三种Predicate
+## 代码中的三种Predicate
 
 ### **1. tApA / tBpB（主循环用）**
 
@@ -1195,7 +1189,7 @@ cute.copy(atom, tCrC, tCgC, pred=predC)
 
 ---
 
-## 🔑 关键要点总结
+## 关键要点总结
 
 ### **Predicate的本质**
 1. **布尔掩码**：标记哪些操作有效，哪些无效
@@ -1423,7 +1417,7 @@ cute.copy(atom, tCrC, tCgC, pred=predC)
 
 ---
 
-## 🆚 Fragment vs 其他概念对比
+## Fragment vs 其他概念对比
 
 | 概念 | 位置 | 大小 | 所有权 | 用途 |
 |------|------|------|--------|------|
@@ -1444,7 +1438,7 @@ Fragment (你嘴里正在嚼的) ← 最小的计算单元
 
 ---
 
-## 🔬 Fragment的Layout特性
+## Fragment的Layout特性
 
 ### **为什么需要特殊的Fragment Layout？**
 
@@ -1480,7 +1474,7 @@ tCrC.shape = (num_threads//16, 16)    # C的fragment (累加器)
 
 ---
 
-## 💡 Fragment的核心价值
+## Fragment的核心价值
 
 ### **1. 性能**
 ```
@@ -1512,7 +1506,7 @@ Fragment自动适配硬件
 
 ---
 
-## 🎯 实际例子：Fragment的大小
+## 实际例子：Fragment的大小
 
 假设配置：
 - 256个线程
@@ -1538,7 +1532,7 @@ Fragment自动适配硬件
 
 ---
 
-## 📚 Fragment在register pipeline中的作用
+## Fragment在register pipeline中的作用
 
 代码中还有**register pipeline**的概念：
 
@@ -1574,7 +1568,7 @@ tCrA[None, None, 1]  ← fragment for k_block 1
 
 ---
 
-## ✅ 总结：Fragment的本质
+## 总结：Fragment的本质
 
 ### **一句话总结**
 **Fragment = 为MMA操作准备的、存储在寄存器中的、layout已优化的小数据块**
