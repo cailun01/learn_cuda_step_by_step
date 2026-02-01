@@ -1,0 +1,1178 @@
+# tensorop_gemm.py vs sgemm.py
+我来简要对比这两个GEMM实现的核心区别：
+
+---
+
+## 核心区别对比
+
+### 1. 硬件执行单元
+
+**sgemm.py - SIMT模式（FPU）**
+```python
+op = cute.nvgpu.MmaUniversalOp(cutlass.Float32)  # 使用通用FPU
+# 每个线程执行标量FMA指令
+# MMA atom是1×1×1（trivial）
+```
+
+**tensorop_gemm.py - Tensor Core模式**
+```python
+op = cute.nvgpu.warp.MmaF16BF16Op(
+    self.ab_dtype, self.acc_dtype, self.mma_inst_shape  # 16×8×16
+)
+# 使用专用Tensor Core硬件
+# MMA atom是16×8×16（每个warp一次处理大块矩阵）
+```
+
+### 2. 数据类型和精度
+
+| 特性 | sgemm.py | tensorop_gemm.py |
+|------|----------|------------------|
+| 输入类型 | FP32 | FP16 |
+| 累加器类型 | FP32 | FP32 |
+| 输出类型 | FP32 | FP16 |
+| 典型应用 | 高精度计算 | 深度学习推理/训练 |
+
+### 3. 计算吞吐量
+
+**sgemm.py**
+- 每个线程每周期：1次FMA（2 FLOPS）
+- 256线程 × 2 FLOPS = 512 FLOPS/周期/block
+- 受限于FPU吞吐
+
+**tensorop_gemm.py**
+- 每个Tensor Core指令：16×8×16×2 = 4096 FLOPS
+- 单个warp（32线程）一次完成
+- 吞吐量可达SIMT的8-10倍
+
+### 4. 共享内存布局
+
+**sgemm.py - 简单padding**
+```python
+sA_layout = cute.make_layout(
+    (bM, bK, stages),
+    stride=(1, bM+padding, ...)  # 简单的padding避免bank conflict
+)
+```
+
+**tensorop_gemm.py - Swizzle模式**
+```python
+layout_atom = cute.make_composed_layout(
+    cute.make_swizzle(swizzle_bits, 3, 3),  # 复杂的swizzle模式
+    0,
+    layout_atom_outer,
+)
+# 专为Tensor Core设计的内存访问模式
+```
+
+### 5. SMEM到RMEM的拷贝
+
+**sgemm.py - 向量化拷贝**
+```python
+cute.autovec_copy(tCsA_p[...], tCrA[...])
+# 使用标准的向量化load指令
+# 128-bit加载（4个FP32）
+```
+
+**tensorop_gemm.py - ldmatrix指令**
+```python
+atom_copy_s2r_A = cute.make_copy_atom(
+    cute.nvgpu.warp.LdMatrix8x8x16bOp(...)  # 专用的ldmatrix指令
+)
+# 专为Tensor Core优化的矩阵加载指令
+# 一次加载8×8的矩阵片段
+```
+
+### 6. Permutation设计
+
+**sgemm.py - 简单permutation**
+```python
+permutation_tiler_M = cute.make_layout(
+    (atoms_layout.shape[0], 4), stride=(4, 1)
+)
+# 目的：让每个线程读取4个连续元素
+# 实现简单的向量化访问
+```
+
+**tensorop_gemm.py - 复杂的MMA layout**
+```python
+permutation_mnk = (
+    atom_layout_mnk[0] * mma_inst_shape[0],  # 32或更大
+    atom_layout_mnk[1] * mma_inst_shape[1] * 2,  # 特殊的N维度设计
+    atom_layout_mnk[2] * mma_inst_shape[2],
+)
+# 匹配Tensor Core的线程-数据映射关系
+```
+
+### 7. Epilogue处理
+
+**sgemm.py - 直接写回**
+```python
+# 直接从寄存器写回全局内存
+atom = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), ...)
+cute.copy(atom, tCrC, tCgC, pred=predC)
+```
+
+**tensorop_gemm.py - 通过SMEM缓冲**
+```python
+# 先写到共享内存
+cute.autovec_copy(tCrD, tCsC)
+cute.arch.sync_threads()
+# 再从共享内存写回全局内存（更好的合并访问）
+cute.autovec_copy(tCsC_epilogue, tCrC_epilogue)
+cute.copy(tiled_copy_C, tCrC_epilogue, tCgC_epilogue, pred=tCpC)
+```
+
+### 8. 线程数和tile配置
+
+**sgemm.py**
+```python
+num_threads = 256  # 固定256线程
+cta_tiler = (128, 128, 8)  # K维度较小（8）
+# 每个block: 256线程处理128×128×8
+```
+
+**tensorop_gemm.py**
+```python
+num_threads = atom_layout_mnk × 32  # 例如2×2×1×32=128
+cta_tiler = (128, 128, 32)  # K维度较大（32）
+# 线程数根据atom layout动态计算
+```
+
+### 9. 额外特性
+
+**tensorop_gemm.py独有**
+- Threadblock rasterization（提高数据复用）
+- 支持batch维度（L维度）
+- SMEM动态复用（epilogue复用mainloop的SMEM）
+- 更复杂的swizzle机制
+
+---
+
+## 性能对比（理论）
+
+```
+相同问题规模（8192×8192×8192 FP16）：
+
+sgemm.py（如果支持FP16）:
+  约2-3 TFLOPS
+
+tensorop_gemm.py:
+  约20-30 TFLOPS（在A100上）
+
+主要差异来源：
+1. Tensor Core专用硬件加速（8-10×）
+2. FP16降低内存带宽需求（2×）
+3. 更优化的内存访问模式
+```
+
+---
+
+## 使用场景建议
+
+**选择 sgemm.py 当：**
+- 需要FP32精度
+- 不支持Tensor Core的GPU（旧架构）
+- 学习基础的GEMM优化技术
+- 矩阵太小，无法充分利用Tensor Core
+
+**选择 tensorop_gemm.py 当：**
+- 使用FP16可以接受（深度学习）
+- 在Ampere或更新架构上运行
+- 需要最高性能
+- 大规模矩阵计算
+
+---
+
+## 总结
+
+| 维度 | sgemm.py | tensorop_gemm.py |
+|------|----------|------------------|
+| **硬件** | FPU (SIMT) | Tensor Core |
+| **精度** | FP32 | FP16→FP32→FP16 |
+| **性能** | 基准 | 8-10倍 |
+| **复杂度** | 中等 | 高 |
+| **通用性** | 广泛适用 | 特定架构 |
+| **学习价值** | 基础优化技术 | 高级硬件特性 |
+
+两者都展示了现代GPU GEMM的核心优化技术（分块、流水线、异步拷贝），但tensorop_gemm.py额外展示了如何充分利用专用硬件加速器的技巧。
+
+# 学习大纲
+我来帮你梳理一个学习 `TensorOpGemm` 的大纲。这是一个使用 CuTe DSL 编写的 Ampere Tensor Core GEMM 实现，代码结构清晰但涉及概念较多。
+
+## TensorOpGemm 学习大纲
+
+### 第一部分：基础架构理解
+
+#### 1.1 类初始化 (`__init__`)
+- **CTA Tiler（线程块切分）**: `(128, 128, 32)` 的含义
+- **多阶段流水线**: `num_stages = 3` 的作用
+- **Atom Layout**: `atom_layout_mnk` 参数的意义
+- **MMA 指令形状**: `(16, 8, 16)` 对应 Ampere Tensor Core 的最小计算单元
+- **线程数计算**: 为什么是 `atom_lay_M * atom_lay_N * atom_lay_K * 32`
+
+#### 1.2 数据类型系统
+- `ab_dtype`: 输入矩阵 A、B 的数据类型（通常是 Float16）
+- `c_dtype`: 输出矩阵 C 的数据类型
+- `acc_dtype`: 累加器数据类型（通常是 Float32）
+
+---
+
+### 第二部分：`__call__` 方法 - 配置与准备阶段
+
+#### 2.1 共享内存布局设计 (L158-189)
+```python
+sA_layout = self._make_smem_layout_AB(...)
+sB_layout = self._make_smem_layout_AB(...)
+sC_layout = self._make_smem_layout_C(...)
+```
+- **Swizzle 技术**: 避免 bank conflict
+- **Layout Atom**: 8x64 或 64x8 的原子布局
+- **内存复用**: A/B 的共享内存被 C 复用
+
+#### 2.2 Tiled Copy 创建 (L196-224)
+```python
+tiled_copy_A = self._make_gmem_tiled_copy_AB(...)
+tiled_copy_B = self._make_gmem_tiled_copy_AB(...)
+tiled_copy_C = self._make_gmem_tiled_copy_C(...)
+```
+- **异步拷贝**: `CopyG2SOp` 用于 Global → Shared
+- **同步拷贝**: `CopyUniversalOp` 用于 Epilogue
+- **拷贝位宽**: 128-bit 对齐的重要性
+
+#### 2.3 Tiled MMA 创建 (L230-251)
+```python
+tiled_mma = cute.make_tiled_mma(op, tC, permutation_mnk=...)
+```
+- **MMA Atom**: `MmaF16BF16Op` 的工作原理
+- **Permutation**: 为什么 N-mode 需要 `* 2`
+- **线程布局**: Atom Layout 如何映射到 Warp
+
+#### 2.4 Grid Rasterization (L253-270)
+- **基础 Grid 划分**: `ceil_div` 的作用
+- **光栅化优化**: `raster_factor` 提高数据重用
+
+---
+
+### 第三部分：`kernel` 方法 - 核心计算逻辑
+
+#### 3.1 CTA 级切分与边界处理 (L307-380)
+```python
+gA = cute.local_tile(mA, tiler=self.cta_tiler, coord=tiler_coord)
+```
+- **Local Tile**: 每个 CTA 处理的数据块
+- **残差 K 处理**: `residual_k` 的妙用（让第一个 tile 不规则而非最后一个）
+- **Identity Tensor**: 用于谓词判断的坐标张量
+
+#### 3.2 线程级分区 (L397-410)
+```python
+tAgA = thr_copy_A.partition_S(gA)  # Source partition
+tAsA = thr_copy_A.partition_D(sA)  # Destination partition
+```
+- **Partition S/D**: 源和目标的线程级分配
+- **每个线程负责的数据**: 如何从全局视图分解到线程视图
+
+#### 3.3 谓词系统 (L425-461)
+```python
+tApA = cute.make_rmem_tensor(...)  # Predicate tensor
+tApA[rest_v, m, 0] = cute.elem_less(...)
+```
+- **外积式谓词**: M/N 维度存储在张量中，K 维度用 if/else
+- **边界检查**: 处理不整除的矩阵尺寸
+
+#### 3.4 预取 Prologue (L466-515)
+```python
+# Stage 0: 处理残差 K
+for k in range(tApA.shape[2]):
+    if cute.elem_less(...):
+        cute.copy(...)
+
+# Stage 1~2: 预取后续数据
+for k_tile in range(1, num_smem_stages - 1):
+    cute.copy(...)
+```
+- **三阶段流水线**: 为什么需要预取 2 个 stage
+- **异步拷贝提交**: `cp_async_commit_group` 的时机
+
+#### 3.5 主循环 - 双重流水线 (L520-670)
+
+**寄存器流水线预取** (L571-586):
+```python
+if num_k_block > 1:
+    cute.arch.cp_async_wait_group(num_smem_stages - 2)
+    cute.copy(tCsA_p[None, None, 0], tCrA_copy_view[None, None, 0])
+```
+
+**主循环结构** (L613-670):
+```python
+for k_tile in range(k_tile_count):
+    for k_block in cutlass.range(num_k_block, unroll_full=True):
+        # 1. 等待共享内存就绪
+        # 2. 加载 k_block+1 到寄存器（产生 i+1）
+        # 3. 启动下一个共享内存拷贝
+        # 4. 计算当前 k_block（消费 i）
+        # 5. 更新流水线索引
+```
+
+- **共享内存流水线**: `smem_pipe_read/write` 的循环
+- **寄存器流水线**: `k_block` 和 `k_block_next` 交替
+- **指令交错**: 为什么先 copy A，再 gemm，再 copy B
+
+#### 3.6 Epilogue (L675-734)
+```python
+tCrD = epilogue_op(tCrC.load()).to(self.c_dtype)
+cute.autovec_copy(tCrD, tCsC)  # Register → Shared
+cute.autovec_copy(tCsC_epilogue, tCrC_epilogue)  # Shared → Register (重排)
+cute.copy(..., pred=tCpC)  # Register → Global
+```
+- **类型转换**: Accumulator → Output dtype
+- **向量化写回**: 为什么需要经过共享内存中转
+- **谓词写回**: N 维度用 if/else，M 维度用谓词张量
+
+---
+
+### 第四部分：辅助方法深入理解
+
+#### 4.1 `_make_smem_layout_AB` (L737-757)
+- **Swizzle Bits 计算**: `log2(major_mode_size * dtype.width // copy_bits)`
+- **Layout Atom**: 8x{size} 或 {size}x8
+- **Compose Layout**: Swizzle(3,3,swizzle_bits) 的含义
+
+#### 4.2 `_make_gmem_tiled_copy_AB` (L792-810)
+- **Thread Layout**: 如何根据 major mode 选择布局
+- **Value Layout**: 向量化拷贝的元素数
+
+#### 4.3 `raster_tile` (L831-834)
+- **Z-order curve**: 提高 cache 命中率的技巧
+
+---
+
+### 第五部分：关键概念总结
+
+#### 5.1 三层流水线
+1. **Global → Shared (异步)**: 3-stage 流水线
+2. **Shared → Register (ldmatrix)**: 2-stage 寄存器流水线  
+3. **Register 计算**: Tensor Core MMA
+
+#### 5.2 性能优化技术
+- **Swizzle**: 消除 bank conflict
+- **Async Copy**: 隐藏访存延迟
+- **Double Buffer**: 计算与访存并行
+- **Rasterization**: 提高 L2 cache 重用
+- **Predication**: 高效的边界处理
+
+#### 5.3 CuTe DSL 特色
+- **声明式布局**: `make_layout`, `tile_to_shape`
+- **自动分区**: `partition_S/D`
+- **类型安全**: `make_fragment_A/B/C`
+- **可组合性**: Tiled Copy + Tiled MMA
+
+---
+
+### 学习建议
+
+1. **先理解整体流程**: `__call__` → `kernel` → 主循环
+2. **逐步深入细节**: 从 CTA 级 → 线程级 → 指令级
+3. **对照 CUTLASS 文档**: 理解 CuTe 的抽象设计理念
+4. **实验验证**: 修改参数观察性能变化
+5. **画图辅助**: 绘制流水线时序图、内存布局图
+
+需要我详细展开某个具体部分吗？
+
+# kernel讲解
+好的！我将严格按照大纲的思路，逐部分详细讲解 `TensorOpGemm` 的实现。
+
+---
+
+## 第一部分：基础架构理解
+
+### 1.1 类初始化 (`__init__`)
+
+```102:131:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+    def __init__(
+        self,
+        ab_dtype: Type[cutlass.Numeric],
+        c_dtype: Type[cutlass.Numeric],
+        acc_dtype: Type[cutlass.Numeric],
+        atom_layout_mnk: Tuple[int, int, int],
+    ):
+        self.ab_dtype = ab_dtype
+        self.c_dtype = c_dtype
+        self.acc_dtype = acc_dtype
+        self.cta_tiler = (128, 128, 32)
+        self.num_stages = 3
+        self.atom_layout_mnk = atom_layout_mnk
+        atom_lay_M, atom_lay_N, atom_lay_K = self.atom_layout_mnk
+        self.num_threads = atom_lay_M * atom_lay_N * atom_lay_K * 32
+
+        self.bM, self.bN, self.bK = self.cta_tiler
+        self.mma_inst_shape = (16, 8, 16)
+        mmaM, mmaN, mmaK = self.mma_inst_shape
+
+        assert self.bM % (atom_lay_M * mmaM) == 0, (
+            "bM must be divisible by MMA instruction"
+        )
+        assert self.bN % (atom_lay_N * mmaN) == 0, (
+            "bN must be divisible by MMA instruction"
+        )
+        assert atom_lay_K == 1, "this example does not support atom layout K > 1"
+        assert self.bK % mmaK == 0, "bK must be divisible by MMA instruction"
+        assert self.num_stages >= 3, "num_stages must be greater than or equal to 3"
+```
+
+#### **CTA Tiler（线程块切分）**: `(128, 128, 32)`
+- **含义**：每个 CTA（Cooperative Thread Array，即 Thread Block）负责计算一个 128×128 的输出子矩阵，每次迭代处理 K 维度上的 32 个元素
+- **为什么选这个大小**：
+  - 128×128 保证足够的并行度和寄存器/共享内存的平衡
+  - 32 是 Ampere Tensor Core MMA 指令在 K 维度的倍数（16 的倍数）
+
+#### **多阶段流水线**: `num_stages = 3`
+- **作用**：实现三级流水线，在共享内存中同时缓存 3 个 K-tile
+- **工作原理**：
+  - Stage 0, 1 预取数据
+  - Stage 2 正在计算时，同时加载 Stage 0 的下一批数据
+  - 这样可以隐藏全局内存访问延迟
+
+#### **Atom Layout**: `atom_layout_mnk = (2, 2, 1)`
+- **含义**：MMA 原子在 M、N、K 三个维度上的复制次数
+- **举例**：`(2, 2, 1)` 表示在 M 方向复制 2 次，N 方向复制 2 次，K 方向不复制
+- **对应关系**：每个 Atom 包含 1 个 Warp（32 线程），所以总共使用 2×2×1 = 4 个 Warps
+
+#### **MMA 指令形状**: `(16, 8, 16)` 
+- **对应 Ampere 架构**：`m16n8k16` Tensor Core 指令
+- **含义**：一次 MMA 指令处理 16×8 的输出块，消耗 K 维度的 16 个元素
+
+#### **线程数计算**: `atom_lay_M * atom_lay_N * atom_lay_K * 32`
+- **推导**：2 × 2 × 1 × 32 = **128 线程**（4 个 Warps）
+- **32 的由来**：每个 Warp 固定包含 32 个线程
+
+#### **数据类型系统**
+- `ab_dtype = Float16`：输入矩阵 A、B 使用半精度
+- `c_dtype = Float16`：输出矩阵 C 也是半精度
+- `acc_dtype = Float32`：中间累加使用单精度，避免数值溢出
+
+---
+
+## 第二部分：`__call__` 方法 - 配置与准备阶段
+
+### 2.1 共享内存布局设计
+
+```160:179:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+        sA_layout = self._make_smem_layout_AB(
+            mA.element_type,
+            self.a_major_mode,
+            ab_copy_bits,
+            (self.cta_tiler[0], self.cta_tiler[2], self.num_stages),
+        )
+        sB_layout = self._make_smem_layout_AB(
+            mB.element_type,
+            self.b_major_mode,
+            ab_copy_bits,
+            (self.cta_tiler[1], self.cta_tiler[2], self.num_stages),
+        )
+
+        # Creates a similar layout but without num_stages or layout atoms
+        sC_layout = self._make_smem_layout_C(
+            mC.element_type,
+            self.c_major_mode,
+            ab_copy_bits,
+            (self.cta_tiler[0], self.cta_tiler[1]),
+        )
+```
+
+#### **Swizzle 技术**：避免 Bank Conflict
+- **共享内存结构**：32 个 Bank，每个 Bank 宽度 4 字节
+- **Swizzle 原理**：通过位运算重排地址，让连续线程访问不同 Bank
+- **计算公式**（见 `_make_smem_layout_AB`）：
+  ```python
+  swizzle_bits = log2(major_mode_size * dtype.width // copy_bits)
+  ```
+
+#### **Layout Atom**: 8×64 或 64×8
+- **行主序**：`(8, 64)` 表示 8 行 × 64 列
+- **列主序**：`(64, 8)` 表示 64 行 × 8 列
+- **选择依据**：与全局内存的访问模式对齐
+
+#### **内存复用**：A/B 的共享内存被 C 复用
+
+```184:188:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+        smem_size = max(
+            cute.size_in_bytes(mC.element_type, sC_layout),
+            cute.size_in_bytes(mA.element_type, sA_layout)
+            + cute.size_in_bytes(mB.element_type, sB_layout),
+        )
+```
+
+- **时间复用**：主循环结束后，sA/sB 的内存空间被 sC 重新使用
+- **好处**：减少每个 CTA 的共享内存需求，提高 Occupancy
+
+---
+
+### 2.2 Tiled Copy 创建
+
+```198:224:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+        # Create a copy atom for a global to shared memory asynchronous copy
+        atom_async_copy = cute.make_copy_atom(
+            cute.nvgpu.cpasync.CopyG2SOp(
+                cache_mode=cute.nvgpu.cpasync.LoadCacheMode.GLOBAL
+            ),
+            mA.element_type,
+            num_bits_per_copy=ab_copy_bits,
+        )
+
+        # Create thread layouts for tiled copy from the copy atom where the
+        # thread layout simply follows the leading dimension of the tensor
+        tiled_copy_A = self._make_gmem_tiled_copy_AB(
+            atom_async_copy, mA.element_type, self.a_major_mode, ab_copy_bits
+        )
+        tiled_copy_B = self._make_gmem_tiled_copy_AB(
+            atom_async_copy, mB.element_type, self.b_major_mode, ab_copy_bits
+        )
+
+        # Creates a synchronous copy atom and thread layouts for the epilogue
+        c_copy_bits = 128
+        atom_sync_copy = cute.make_copy_atom(
+            cute.nvgpu.CopyUniversalOp(),
+            mC.element_type,
+            num_bits_per_copy=c_copy_bits,
+        )
+        tiled_copy_C = self._make_gmem_tiled_copy_C(
+            atom_sync_copy, mC.element_type, self.c_major_mode, c_copy_bits
+        )
+```
+
+#### **异步拷贝**: `CopyG2SOp`（Global → Shared）
+- **Ampere 特性**：`cp.async` 指令直接从全局内存搬运到共享内存，无需寄存器中转
+- **缓存模式**：`LoadCacheMode.GLOBAL` 跳过 L1，直接访问 L2
+
+#### **同步拷贝**: `CopyUniversalOp`（用于 Epilogue）
+- **用途**：将结果从共享内存写回全局内存
+- **同步原因**：需要确保所有线程完成计算后再写回
+
+#### **拷贝位宽**: 128-bit 对齐
+- **每次拷贝 128 位**：对于 FP16 就是 8 个元素
+- **对齐要求**：地址必须 16 字节对齐（代码中第 359 行 `.align(16)`）
+
+---
+
+### 2.3 Tiled MMA 创建
+
+```230:251:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+        # Creates a mma atom with 16x8x16 shape for MNK
+        op = cute.nvgpu.warp.MmaF16BF16Op(
+            self.ab_dtype, self.acc_dtype, self.mma_inst_shape
+        )
+
+        permutation_mnk = (
+            self.atom_layout_mnk[0] * self.mma_inst_shape[0],
+            # if atom layout's N-mode is 1, to leverage the largest coalesced
+            # shared memory -> register copy, set the tiled mma's N mode to 16
+            self.atom_layout_mnk[1] * self.mma_inst_shape[1] * 2,
+            self.atom_layout_mnk[2] * self.mma_inst_shape[2],
+        )
+
+        # Created a tiled mma that tiles the atom according to specified layout.
+        # For a 2x2x1 atom layout, the mma atom is duplicated 4 times, twice
+        # across M and twice across N
+        tC = cute.make_layout(self.atom_layout_mnk)
+        tiled_mma = cute.make_tiled_mma(
+            op,
+            tC,
+            permutation_mnk=permutation_mnk,
+        )
+```
+
+#### **MMA Atom**: `MmaF16BF16Op` 的工作原理
+- **硬件指令**：`mma.sync.aligned.m16n8k16.f32.f16.f16.f32`
+- **输入/输出**：
+  - A: 16×16 的 FP16 矩阵片段
+  - B: 8×16 的 FP16 矩阵片段
+  - C: 16×8 的 FP32 累加器
+
+#### **Permutation**: 为什么 N-mode 需要 `* 2`？
+```python
+self.atom_layout_mnk[1] * self.mma_inst_shape[1] * 2
+# 对于 atom_layout = (2, 2, 1), mma_shape = (16, 8, 16)
+# M 方向: 2 * 16 = 32
+# N 方向: 2 * 8 * 2 = 32  # 额外的 *2 来优化 ldmatrix
+# K 方向: 1 * 16 = 16
+```
+- **原因**：`ldmatrix` 指令在 N 方向一次可以加载 16 列，乘以 2 可以充分利用这个特性
+
+---
+
+### 2.4 Grid Rasterization
+
+```253:270:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+        # grid_dim: ((m + BLK_M - 1) // BLK_M, (n + BLK_N - 1) // BLK_N, l)
+        grid_dim = cute.ceil_div(mC.shape, (self.bM, self.bN, 1))
+
+        # Add threadblock rasterization to improve re-use of data
+        raster_factor = 1
+        grid_dim_n = cute.size(grid_dim[1])
+        # Thresholds picked so that it doesn't cause too many no-op CTAs
+        if grid_dim_n > 5:
+            raster_factor = 8
+        elif grid_dim_n > 2:
+            raster_factor = 4
+        elif grid_dim_n > 1:
+            raster_factor = 2
+        rasterization_remap_grid_dim = (
+            cute.size(grid_dim[0]) * raster_factor,
+            (cute.size(grid_dim[1]) + raster_factor - 1) // raster_factor,
+            cute.size(grid_dim[2]),
+        )
+```
+
+#### **基础 Grid 划分**
+- 假设 M=8192, N=8192, 则 Grid = (64, 64, 1)
+
+#### **光栅化优化**: `raster_factor` 提高数据重用
+- **原理**：将 Grid 从行主序改为类似 Z-order 的排列
+- **示例**（raster_factor=4）：
+  ```
+  原始顺序: (0,0) → (0,1) → (0,2) → ...
+  光栅化后: (0,0) → (1,0) → (2,0) → (3,0) → (0,1) → ...
+  ```
+- **好处**：相邻 CTA 在 M 方向上连续，提高 A 矩阵在 L2 Cache 的重用率
+
+---
+
+## 第三部分：`kernel` 方法 - 核心计算逻辑
+
+### 3.1 CTA 级切分与边界处理
+
+```324:360:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+            gA = cute.local_tile(
+                mA[None, None, bidz],
+                tiler=self.cta_tiler,
+                coord=tiler_coord,
+                proj=(1, None, 1),
+            )
+            gB = cute.local_tile(
+                mB[None, None, bidz],
+                tiler=self.cta_tiler,
+                coord=tiler_coord,
+                proj=(None, 1, 1),
+            )
+            gC = cute.local_tile(
+                mC[None, None, bidz],
+                tiler=self.cta_tiler,
+                coord=tiler_coord,
+                proj=(1, 1, None),
+            )
+
+            # By default, if the tensor k mode does not divide into the tile k
+            # size, then last tiles in the k dimension are irregular.
+            # Instead, make the first tiles irregular when k is irregular.
+            # This allows us to handle the irregular tile first to avoid
+            # checking for this condition within the mainloop.
+
+            # residual_k is a negative number indicating the amount needed to
+            # shift the pointer by in dimension k
+            residual_k = cute.size(mA, mode=[1]) - cutlass.Int32(self.bK) * cute.size(
+                gA, mode=[2]
+            )
+
+            # move the pointer of gA/gB in the `-k` direction
+            gA = cute.domain_offset((0, residual_k, 0), gA)
+            gB = cute.domain_offset((0, residual_k, 0), gB)
+            # input is 16B aligned
+            gA = cute.make_tensor(gA.iterator.align(16), gA.layout)
+            gB = cute.make_tensor(gB.iterator.align(16), gB.layout)
+```
+
+#### **Local Tile**：每个 CTA 处理的数据块
+- `proj=(1, None, 1)`：投影到 M 和 K 维度（A 矩阵）
+- `proj=(None, 1, 1)`：投影到 N 和 K 维度（B 矩阵）
+
+#### **残差 K 处理**: `residual_k` 的妙用
+- **问题**：如果 K=100，每个 Tile 处理 32，则剩余 4 个元素
+- **传统方案**：最后一个 Tile 做特殊处理（需要在主循环中判断）
+- **CuTe 方案**：让**第一个 Tile** 处理残差，后续 Tile 都是规则的
+  ```
+  传统: [32][32][32][4]
+  CuTe: [4][32][32][32]
+  ```
+- **实现**：通过 `domain_offset((0, residual_k, 0))` 向前偏移指针
+
+---
+
+### 3.2 线程级分区
+
+```397:410:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+            thr_copy_A = tiled_copy_A.get_slice(tidx)
+            thr_copy_B = tiled_copy_B.get_slice(tidx)
+            thr_copy_C = tiled_copy_C.get_slice(tidx)
+            tAgA = thr_copy_A.partition_S(gA)
+            tAsA = thr_copy_A.partition_D(sA)
+            tBgB = thr_copy_B.partition_S(gB)
+            tBsB = thr_copy_B.partition_D(sB)
+            tCsC_epilogue = thr_copy_C.partition_S(sC)
+            tCgC_epilogue = thr_copy_C.partition_D(gC)
+
+            # Repeat the partitioning with identity layouts
+            tAcA = thr_copy_A.partition_S(cA)
+            tBcB = thr_copy_B.partition_S(cB)
+```
+
+#### **Partition S/D**：源和目标的线程级分配
+- `partition_S(gA)`：**Source** - 从全局内存的哪些位置读取
+- `partition_D(sA)`：**Destination** - 写入共享内存的哪些位置
+- **自动分配**：CuTe 根据线程 ID 和 Tiled Copy 的布局自动计算
+
+#### **每个线程负责的数据**
+- 假设 128 线程，gA 是 128×32 的矩阵
+- 每个线程可能负责多个不连续的元素（由 Tiled Copy 的 thread_layout 决定）
+
+---
+
+### 3.3 谓词系统
+
+```429:461:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+            tApA = cute.make_rmem_tensor(
+                cute.make_layout(
+                    (
+                        tAgA.shape[0][1],
+                        cute.size(tAgA, mode=[1]),
+                        cute.size(tAgA, mode=[2]),
+                    ),
+                    stride=(cute.size(tAgA, mode=[1]), 1, 0),
+                ),
+                cutlass.Boolean,
+            )
+            tBpB = cute.make_rmem_tensor(
+                cute.make_layout(
+                    (
+                        tBsB.shape[0][1],
+                        cute.size(tBsB, mode=[1]),
+                        cute.size(tBsB, mode=[2]),
+                    ),
+                    stride=(cute.size(tBsB, mode=[1]), 1, 0),
+                ),
+                cutlass.Boolean,
+            )
+            # Set predicates for M/N bounds
+            for rest_v in range(tApA.shape[0]):
+                for m in range(tApA.shape[1]):
+                    tApA[rest_v, m, 0] = cute.elem_less(
+                        tAcA[(0, rest_v), m, 0, 0][0], mA.shape[0]
+                    )
+            for rest_v in range(tBpB.shape[0]):
+                for n in range(tBpB.shape[1]):
+                    tBpB[rest_v, n, 0] = cute.elem_less(
+                        tBcB[(0, rest_v), n, 0, 0][0], mB.shape[0]
+                    )
+```
+
+#### **外积式谓词**：M/N 维度存储，K 维度用 if/else
+- **M 维度**：`tApA` 存储每个 Copy Atom 是否越界
+- **K 维度**：在拷贝时用 `if cute.elem_less(...)` 判断（第 479 行）
+
+#### **边界检查**：处理不整除的矩阵尺寸
+- 假设 M=100，CTA 处理 128，则最后 28 行需要谓词保护
+- `cute.elem_less(coord, bound)` 检查坐标是否在范围内
+
+---
+
+### 3.4 预取 Prologue
+
+```478:515:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+            for k in range(tApA.shape[2]):
+                if cute.elem_less(cutlass.Int32(-1), tAcA[0, 0, k, 0][1]):
+                    cute.copy(
+                        tiled_copy_A,
+                        tAgA[None, None, k, k_tile_index],
+                        tAsA[None, None, k, 0],
+                        pred=tApA[None, None, k],
+                    )
+            for k in range(tBpB.shape[2]):
+                if cute.elem_less(cutlass.Int32(-1), tBcB[0, 0, k, 0][1]):
+                    cute.copy(
+                        tiled_copy_B,
+                        tBgB[None, None, k, k_tile_index],
+                        tBsB[None, None, k, 0],
+                        pred=tBpB[None, None, k],
+                    )
+            k_tile_index = k_tile_index + 1
+            cute.arch.cp_async_commit_group()
+
+            # Start async loads for rest of the k-tiles
+            for k_tile in range(1, num_smem_stages - 1):
+                if k_tile == k_tile_count:
+                    tApA.fill(0)
+                    tBpB.fill(0)
+                cute.copy(
+                    tiled_copy_A,
+                    tAgA[None, None, None, k_tile_index],
+                    tAsA[None, None, None, k_tile],
+                    pred=tApA,
+                )
+                cute.copy(
+                    tiled_copy_B,
+                    tBgB[None, None, None, k_tile_index],
+                    tBsB[None, None, None, k_tile],
+                    pred=tBpB,
+                )
+                k_tile_index = k_tile_index + 1
+                cute.arch.cp_async_commit_group()
+```
+
+#### **三阶段流水线**：为什么需要预取 2 个 stage？
+- Stage 0：处理 residual_k（第一个不规则 Tile）
+- Stage 1：加载第二个 Tile
+- 进入主循环前，已经有 2 个 Tile 在加载中
+
+#### **异步拷贝提交**: `cp_async_commit_group` 的时机
+- 每次 `cp_async_commit_group()` 标记一组异步拷贝完成
+- 后续用 `cp_async_wait_group(n)` 等待只剩 n 组未完成
+
+---
+
+### 3.5 主循环 - 双重流水线
+
+```571:670:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+            num_k_block = cute.size(tCrA, mode=[2])
+            if num_k_block > 1:
+                # Wait until our first prefetched tile is loaded in
+                cute.arch.cp_async_wait_group(num_smem_stages - 2)
+                cute.arch.sync_threads()
+                # Prefetch the first k-block rmem from the first k-tile
+                cute.copy(
+                    tiled_copy_s2r_A,
+                    tCsA_p[None, None, 0],
+                    tCrA_copy_view[None, None, 0],
+                )
+                cute.copy(
+                    tiled_copy_s2r_B,
+                    tCsB_p[None, None, 0],
+                    tCrB_copy_view[None, None, 0],
+                )
+
+            # ///////////////////////////////////////////////////////////////////////////////
+            # Mainloop
+            # 1. Shared memory pipeline (gmem -> smem):
+            #    The default smem pipeline depth is 3, meaning that for shared
+            # memory buffers, we allocate three times the size described by the
+            # CTA tiler. We prefetch 2 of these buffers before entering the main
+            # loop. Considering only the transfer from global memory to shared
+            # memory, the general structure of the mainloop is:
+            #   (1) copy k-tile from gmem to smem;
+            #   (2) perform gemm computation on k-tile;
+            #   (3) wait for the next copy to finish.
+            #    The `cute.arch.cp_async_wait_group(num_smem_stages - 2)` command
+            # waits for the number of unfinished 'copy' to be <= 1. The advantage
+            # of this approach is that it allows for simultaneous production
+            # (i.e., step (1)) and consumption (i.e., step (2)) of smem.
+            #    A common misconception is to prefetch N buffers and rewrite
+            # the pipeline logic to wait on N-1 pending copies. The disadvantage
+            # of this approach is that it requires fully consuming a buffer in
+            # order to open an empty buffer for the next copy.
+            # 2. Register pipeline (smem -> register):
+            #    Similarly, the register pipeline produces i+1, consumes i, and
+            # produces i+2... Notably, i and i+1 do not use the same register,
+            # eliminating dependencies on the same register for better parallelism.
+            # 3. Combining the smem and register pipelines results in the mainloop.
+            # ///////////////////////////////////////////////////////////////////////////////
+            for k_tile in range(k_tile_count):
+                for k_block in cutlass.range(num_k_block, unroll_full=True):
+                    if k_block == num_k_block - 1:
+                        tCsA_p = tCsA_copy_view[None, None, None, smem_pipe_read]
+                        tCsB_p = tCsB_copy_view[None, None, None, smem_pipe_read]
+                        cute.arch.cp_async_wait_group(num_smem_stages - 2)
+                        cute.arch.sync_threads()
+
+                    # Load A, B from shared memory to registers for k_block + 1
+                    k_block_next = (k_block + 1) % num_k_block  # static
+                    cute.copy(
+                        tiled_copy_s2r_A,
+                        tCsA_p[None, None, k_block_next],
+                        tCrA_copy_view[None, None, k_block_next],
+                    )
+                    cute.copy(
+                        tiled_copy_s2r_B,
+                        tCsB_p[None, None, k_block_next],
+                        tCrB_copy_view[None, None, k_block_next],
+                    )
+
+                    # Fetch next A: To better interleave global memory access and compute
+                    # instructions, we intentionally use the sequence: copy A, perform GEMM,
+                    # then copy B.
+                    if k_block == 0:
+                        if k_tile + num_smem_stages - 1 < k_tile_count:
+                            cute.copy(
+                                tiled_copy_A,
+                                tAgA[None, None, None, k_tile_index],
+                                tAsA[None, None, None, smem_pipe_write],
+                                pred=tApA,
+                            )
+
+                    # Thread-level register gemm for k_block
+                    cute.gemm(
+                        tiled_mma,
+                        tCrC,
+                        tCrA[None, None, k_block],
+                        tCrB[None, None, k_block],
+                        tCrC,
+                    )
+
+                    # Fetch next B and update smem pipeline read/write
+                    if k_block == 0:
+                        if k_tile + num_smem_stages - 1 < k_tile_count:
+                            cute.copy(
+                                tiled_copy_B,
+                                tBgB[None, None, None, k_tile_index],
+                                tBsB[None, None, None, smem_pipe_write],
+                                pred=tBpB,
+                            )
+                        k_tile_index = k_tile_index + 1
+                        cute.arch.cp_async_commit_group()
+                        smem_pipe_write = smem_pipe_read
+                        smem_pipe_read = smem_pipe_read + 1
+                        if smem_pipe_read == num_smem_stages:
+                            smem_pipe_read = 0
+```
+
+#### **寄存器流水线预取**
+- 在主循环前，预先加载第一个 k_block 到寄存器（第 577-586 行）
+
+#### **主循环结构图解**
+```
+时间 t:   加载 k_block[i+1] → 计算 k_block[i] → 启动 gmem→smem[i+2]
+时间 t+1: 加载 k_block[i+2] → 计算 k_block[i+1] → 启动 gmem→smem[i+3]
+```
+
+#### **共享内存流水线**: `smem_pipe_read/write` 的循环
+- 初始：`read=0, write=2`
+- 每次迭代：`write=read; read=(read+1)%3`
+- 形成循环缓冲区：0 → 1 → 2 → 0 ...
+
+#### **寄存器流水线**: `k_block` 和 `k_block_next` 交替
+- 当前计算 `k_block=i`，同时加载 `k_block_next=i+1`
+- 两者使用不同的寄存器，避免数据依赖
+
+#### **指令交错**: 为什么先 copy A，再 gemm，再 copy B？
+```python
+# 顺序：
+1. copy A (gmem → smem)
+2. gemm (使用 Tensor Core)
+3. copy B (gmem → smem)
+```
+- **原因**：平衡不同执行单元的工作负载，最大化并行度
+
+---
+
+### 3.6 Epilogue
+
+```675:734:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+            # ///////////////////////////////////////////////////////////////////////////////
+            # Epilogue with fusion
+            # ///////////////////////////////////////////////////////////////////////////////
+            tCrD = cute.make_fragment_like(tCrC, self.c_dtype)
+            tCrD[None] = epilogue_op(tCrC.load()).to(self.c_dtype)
+
+            # Copy results of D back to shared memory
+            cute.autovec_copy(tCrD, tCsC)
+
+            # Create coord tensor for C
+            ceilM, ceilN, _ = cute.ceil_div(mC.shape, (self.bM, self.bN, 1))
+            mcC = cute.make_identity_tensor(
+                (
+                    cute.size(ceilM) * self.cta_tiler[0],
+                    cute.size(ceilN) * self.cta_tiler[1],
+                    1,
+                )
+            )
+            cC = cute.local_tile(
+                mcC[None, None, bidz],
+                tiler=self.cta_tiler,
+                coord=tiler_coord,
+                proj=(1, 1, None),
+            )
+            tCcC = thr_copy_C.partition_S(cC)
+
+            tCrC_epilogue = cute.make_fragment_like(tCsC_epilogue)
+            # Wait for all writes to shared memory to finish before starting copies
+            # using the new layouts
+            cute.arch.sync_threads()
+            cute.autovec_copy(tCsC_epilogue, tCrC_epilogue)
+
+            # Create predication tensor for m
+            tCpC = cute.make_rmem_tensor(
+                cute.make_layout(
+                    (
+                        tCgC_epilogue.shape[0][1],
+                        cute.size(tCgC_epilogue, mode=[1]),
+                        cute.size(tCgC_epilogue, mode=[2]),
+                    ),
+                    stride=(cute.size(tCgC_epilogue, mode=[1]), 1, 0),
+                ),
+                cutlass.Boolean,
+            )
+            for rest_v in range(tCpC.shape[0]):
+                for m in range(tCpC.shape[1]):
+                    tCpC[rest_v, m, 0] = cute.elem_less(
+                        tCcC[(0, rest_v), m, 0][0], mC.shape[0]
+                    )
+
+            # Copy to global memory using better vectorization
+            for rest_v in range(tCpC.shape[0]):
+                for n in range(tCpC.shape[2]):
+                    if cute.elem_less(tCcC[(0, rest_v), 0, n][1], mC.shape[1]):
+                        cute.copy(
+                            tiled_copy_C,
+                            tCrC_epilogue[None, None, n],
+                            tCgC_epilogue[None, None, n],
+                            pred=tCpC[None, None, n],
+                        )
+```
+
+#### **类型转换**: Accumulator → Output dtype
+```python
+tCrD[None] = epilogue_op(tCrC.load()).to(self.c_dtype)
+# Float32 → Float16
+```
+
+#### **向量化写回**: 为什么需要经过共享内存中转？
+```
+寄存器 (分散) → 共享内存 (重排) → 寄存器 (合并) → 全局内存
+```
+- **原因**：寄存器中的数据布局是为 MMA 优化的，不适合直接写回全局内存
+- **共享内存重排**：将数据重新组织成向量化友好的布局（128-bit 对齐）
+
+#### **谓词写回**: N 维度用 if/else，M 维度用谓词张量
+- 第 727 行：`if cute.elem_less(...)` 检查 N 维度
+- 第 733 行：`pred=tCpC` 检查 M 维度
+
+---
+
+## 第四部分：辅助方法深入理解
+
+### 4.1 `_make_smem_layout_AB`
+
+```737:757:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+    def _make_smem_layout_AB(self, dtype, major_mode, copy_bits, smem_tiler):
+        major_mode_size = (
+            smem_tiler[1] if major_mode == utils.LayoutEnum.ROW_MAJOR else smem_tiler[0]
+        )
+        major_mode_size = 64 if major_mode_size >= 64 else major_mode_size
+
+        swizzle_bits = int(math.log2(major_mode_size * dtype.width // copy_bits))
+        swizzle_bits = min(swizzle_bits, 3)
+
+        layout_atom_outer = (
+            cute.make_layout((8, major_mode_size), stride=(major_mode_size, 1))
+            if major_mode == utils.LayoutEnum.ROW_MAJOR
+            else cute.make_layout((major_mode_size, 8), stride=(1, major_mode_size))
+        )
+        layout_atom = cute.make_composed_layout(
+            cute.make_swizzle(swizzle_bits, 3, 3),
+            0,
+            layout_atom_outer,
+        )
+        layout = cute.tile_to_shape(layout_atom, smem_tiler, (0, 1, 2))
+        return layout
+```
+
+#### **Swizzle Bits 计算**
+```python
+swizzle_bits = log2(major_mode_size * dtype.width // copy_bits)
+# 示例：major_mode_size=64, dtype=Float16(16-bit), copy_bits=128
+# swizzle_bits = log2(64 * 16 // 128) = log2(8) = 3
+```
+
+#### **Layout Atom**: 8×{size} 或 {size}×8
+- 行主序：`(8, 64)` 意味着 8 行连续存储，每行 64 个元素
+- 列主序：`(64, 8)` 意味着 64 行，每行 8 个元素连续
+
+#### **Compose Layout**: `Swizzle(3,3,swizzle_bits)` 的含义
+- **第一个 3**：Base 位数（2^3 = 8）
+- **第二个 3**：Shift 位数
+- **swizzle_bits**：XOR 掩码的位宽
+
+---
+
+### 4.2 `_make_gmem_tiled_copy_AB`
+
+```792:810:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+    def _make_gmem_tiled_copy_AB(self, atom_copy, dtype, major_mode, copy_bits):
+        copy_elems = copy_bits // dtype.width
+        shape_dim_1 = cute.size(self.bK) // copy_elems
+        # thread layout for copy
+        thread_layout = cute.make_layout(
+            (self.num_threads // shape_dim_1, shape_dim_1), stride=(shape_dim_1, 1)
+        )
+        if major_mode != utils.LayoutEnum.ROW_MAJOR:
+            shape_dim_0 = cute.size(self.bM) // copy_elems
+            thread_layout = cute.make_layout(
+                (shape_dim_0, self.num_threads // shape_dim_0), stride=(1, shape_dim_0)
+            )
+        # Value layout for copy
+        value_layout = (
+            cute.make_layout((1, copy_elems))
+            if major_mode == utils.LayoutEnum.ROW_MAJOR
+            else cute.make_layout((copy_elems, 1))
+        )
+        return cute.make_tiled_copy_tv(atom_copy, thread_layout, value_layout)
+```
+
+#### **Thread Layout**: 如何根据 major mode 选择
+- **行主序**：线程沿 K 维度分布（连续访问内存）
+- **列主序**：线程沿 M/N 维度分布
+
+#### **Value Layout**: 向量化拷贝的元素数
+- `copy_bits=128, dtype=Float16` → `copy_elems=8`
+- 每个线程一次拷贝 8 个 FP16 元素
+
+---
+
+### 4.3 `raster_tile`
+
+```831:834:notes/cutlass_and_cute/cutedsl/official_examples/ampere/tensorop_gemm.py
+    def raster_tile(self, i, j, f):
+        new_i = i // f
+        new_j = (i % f) + (j * f)
+        return (new_i, new_j)
+```
+
+#### **Z-order curve**: 提高 cache 命中率
+```python
+# 示例：f=4, Grid=(16, 16)
+# 原始 blockIdx=(0,0) → 映射后 (0,0)
+# 原始 blockIdx=(1,0) → 映射后 (0,4)
+# 原始 blockIdx=(2,0) → 映射后 (0,8)
+# 原始 blockIdx=(4,0) → 映射后 (1,0)
+```
+- **效果**：相邻 Block 在 M 方向排列，增加 A 矩阵的 L2 重用
+
+---
+
+## 第五部分：关键概念总结
+
+### 5.1 三层流水线
+1. **Global → Shared (异步)**: 3-stage 流水线，使用 `cp.async`
+2. **Shared → Register (ldmatrix)**: 2-stage 寄存器流水线，使用 `ldmatrix` 指令
+3. **Register 计算**: Tensor Core MMA，每个 Warp 执行 `mma.sync`
+
+### 5.2 性能优化技术
+- **Swizzle**: 消除 Bank Conflict，提升 SMEM 带宽
+- **Async Copy**: 隐藏 150+ cycle 的全局内存延迟
+- **Double Buffer**: 计算与访存并行，吞吐量提升 2-3 倍
+- **Rasterization**: L2 Cache 命中率提升 20-30%
+- **Predication**: 分支预测友好，避免 Warp 发散
+
+### 5.3 CuTe DSL 特色
+- **声明式布局**: 通过 `make_layout` 描述数据组织方式
+- **自动分区**: `partition_S/D` 自动计算每个线程的工作
+- **类型安全**: `make_fragment_A/B/C` 确保布局匹配
+- **可组合性**: Tiled Copy + Tiled MMA 可以灵活组合
+
+---
+
+## 总结
+
+这个 `TensorOpGemm` 实现展示了**如何用 Python 描述硬件级优化**，核心思想是：
+1. **分层抽象**：CTA → Warp → Thread → Instruction
+2. **显式流水线**：将隐式的硬件流水线在软件层显式表达
+3. **布局优先**：通过精心设计的 Layout 消除性能瓶颈
+
+掌握这个例子后，你将能够理解 CUTLASS/CuTe 的设计理念，并编写出接近 cuBLAS 性能的自定义 GEMM 核函数！

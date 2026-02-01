@@ -2794,7 +2794,7 @@ Copy Atom像"定义工具"：
 现在明白了吗？`make_copy_atom`就是定义"用什么工具、怎么搬"，而`CopyG2SOp`就是选择"cp.async这个高效的硬件加速搬运工具"！有什么疑问吗？😊
 
 # make_tiled_copy_tv起到了什么作用？
-太好的问题！`make_tiled_copy_tv` 是CuTe拷贝系统的**核心组装函数**，它把之前准备的三个组件"拼装"成一个完整的拷贝方案。
+`make_tiled_copy_tv` 是CuTe拷贝系统的**核心组装函数**，它把之前准备的三个组件"拼装"成一个完整的拷贝方案。
 
 ## 🔧 `cute.make_tiled_copy_tv()` API
 
