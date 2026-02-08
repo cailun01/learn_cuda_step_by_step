@@ -1,5 +1,5 @@
 
-# 学习思路梳理
+# __call__函数学习思路梳理
 
 ## 学习 `__call__` 函数的完整路径
 
@@ -394,10 +394,7 @@ __call__ 函数的本质：
 
 现在你有了**完整的学习路线图**！建议从**第一层整体架构**开始，然后按顺序深入。每学完一层都做一下检查清单，确保理解扎实再继续。需要我详细展开某一层吗？😊
 
-# 概述
-我继续按照六层学习路径来讲解 `__call__` 方法。让我先读取完整的代码：
-
-
+# 详细讲解
 现在让我按照六层学习路径详细讲解 `__call__` 方法：
 
 ---
@@ -453,7 +450,7 @@ self.c_major_mode = utils.LayoutEnum.from_tensor(mC)
 **存储方式直接影响性能优化策略**：
 
 1. **对于共享内存（SMEM）**：
-   - 如果 `gA` 是 K-major（对于 M×K 矩阵就是行优先），需要添加 padding 避免 bank conflict
+   - 如果 `gA` 是 K-major（对于 M×K 矩阵就是行优先row-major），需要添加 padding 避免 bank conflict
 
 2. **对于拷贝策略**：
    - 如果是 M-major/N-major（列优先），可以使用**向量化拷贝**（一次拷贝128位）
@@ -472,7 +469,8 @@ self.c_major_mode = utils.LayoutEnum.from_tensor(mC)
 
 ## 第三层：共享内存配置
 
-```131:140:/home/cailun/codes/cuda_codes/NVIDIA/cutlass/examples/python/CuTeDSL/ampere/sgemm.py
+```py
+# 131:140:/home/cailun/codes/cuda_codes/NVIDIA/cutlass/examples/python/CuTeDSL/ampere/sgemm.py
 padding_a = 4 if self.a_major_mode == utils.LayoutEnum.ROW_MAJOR else 0
 padding_b = 4 if self.b_major_mode == utils.LayoutEnum.ROW_MAJOR else 0
 sA_layout = cute.make_layout(

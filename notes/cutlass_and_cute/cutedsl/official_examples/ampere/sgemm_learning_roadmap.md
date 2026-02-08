@@ -1,4 +1,4 @@
-# 困惑
+# 学习路径
 我完全理解你的困境！这个GEMM例子确实是一个**相当复杂**的CuTeDSL实现，包含了很多高级概念。让我给你一个循序渐进的学习建议：
 
 ## 📚 建议的学习路径
@@ -59,8 +59,7 @@
 
 # 整体执行流程
 
-让我用最简单的语言给你解释这个GEMM kernel的执行流程！我会用**工厂流水线**来类比。
-
+让我用最简单的语言给你解释这个GEMM kernel的执行流程！
 让我用**超市购物流水线**来比喻这个GEMM kernel的执行流程：
 
 ## 🏭 整体类比
@@ -446,13 +445,6 @@ tApA[rest_v, m, 0] = cute.elem_less(
 | `cute.arch.cp_async_commit_group()` | 提交异步拷贝组 | 447, 474, 593 | `cp.async.commit_group` |
 | `cute.arch.cp_async_wait_group()` | 等待异步拷贝完成 | 512, 549, 615 | `cp.async.wait_group` |
 
-```447:447:examples/python/CuTeDSL/ampere/sgemm.py
-cute.arch.cp_async_commit_group()
-```
-
-```512:512:examples/python/CuTeDSL/ampere/sgemm.py
-cute.arch.cp_async_wait_group(k_pipe_max - 2)
-```
 
 **异步拷贝的工作流**：
 ```python
@@ -578,8 +570,8 @@ sB = smem.allocate_tensor(mB.element_type, sB_layout, 16)
 
 你最想深入了解哪几个API？
 
-# 命名规律
-太好的问题！这些命名约定是CuTe/CUTLASS中**最重要但最容易被忽略**的部分。理解命名规则后，代码会立刻变得清晰很多！让我给你系统地整理：
+# Cute变量命名规律
+
 
 ## CuTe命名约定完整指南
 
