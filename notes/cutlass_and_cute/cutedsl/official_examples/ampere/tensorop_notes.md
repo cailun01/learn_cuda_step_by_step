@@ -2073,7 +2073,7 @@ V6 的 mainloop 已经和原版基本一致! 唯一的差异:
 
 ---
 
-## Phase 7：边界处理与谓词系统（Version 7）
+## Phase 7：边界处理与谓词系统（Version 7）✅
 
 **支持任意矩阵尺寸**
 
@@ -2081,26 +2081,23 @@ V6 的 mainloop 已经和原版基本一致! 唯一的差异:
 - 引入谓词张量 `tApA`、`tBpB`
 - 引入 `residual_k` 技巧：让第一个 tile 处理残差
 - `pred=` 参数在 `cute.copy` 中的使用
+- 引入 SMEM Epilogue: 累加器 → SMEM → 重排 → 带谓词写回 GMEM
 
 **你将学到**：
 - 为什么用"外积式谓词"：M/N 存谓词张量，K 用 if/else
 - `residual_k` 的妙处：避免在 mainloop 中做分支判断
 - Identity tensor 的作用：将线程的"工作坐标"映射回原始矩阵坐标
+- SMEM Epilogue 的必要性：MMA 寄存器布局不适合直接合并写回 GMEM
 
 ---
 
-## Phase 8：Epilogue 优化 + Rasterization（Version 8 = 完整版）
+## Phase 8：Rasterization（Version 8 = 完整版）
 
-**最终添加两个性能优化**
+**最终添加 Threadblock Rasterization 性能优化**
 
-1. **Epilogue 经过 SMEM**：RMEM → SMEM → RMEM（重排） → GMEM
-   - SMEM 复用（`sC` 与 `sA/sB` 共享内存空间）
-   - 为什么需要中转：MMA 的寄存器布局不适合直接合并写回 GMEM
-
-2. **Threadblock Rasterization**：
-   - `raster_tile` 函数重映射 blockIdx
-   - `raster_factor` 的选择逻辑
-   - 提高 L2 cache 对 A 矩阵的命中率
+- `raster_tile` 函数重映射 blockIdx
+- `raster_factor` 的选择逻辑
+- 提高 L2 cache 对 A 矩阵的命中率
 
 **到这里，你就还原出了完整的 `tensorop_gemm.py`。**
 
@@ -2117,8 +2114,200 @@ V6 的 mainloop 已经和原版基本一致! 唯一的差异:
 | **V4** | cp.async (GMEM→SMEM) | — |
 | **V5** | 3 阶段 SMEM 流水线 | Kernel 11 (double buffering) |
 | **V6** | 寄存器流水线 + 指令交错 | Kernel 10 (warptiling) |
-| **V7** | 谓词 + 边界处理 | — |
-| **V8** | Epilogue + Rasterization | 完整版 |
+| **V7** | 谓词 + 边界处理 + SMEM Epilogue | — |
+| **V8** | Rasterization | 完整版 |
+
+---
+
+## V7 实现笔记：tensorop_gemm_v7.py
+
+### 概述
+
+V7 是复杂度最高的一步。它在 V6 的全部优化基础上，加入了谓词系统，使 kernel 能处理 **任意矩阵尺寸**（M, N 为 8 的倍数，K >= 1）。同时引入了 **SMEM Epilogue**，让 C 矩阵的写回也支持边界谓词。
+
+### 核心新概念
+
+#### 1. residual_k 技巧
+
+当 K 不是 bK 的倍数时，有些 tile 必须是"不完整"的：
+
+```
+常规做法: 最后一个 tile 不完整
+  Tile 0: K=[0,31]   ← 完整
+  Tile 1: K=[32,39]  ← 不完整, mainloop 需要分支判断
+
+residual_k 做法: 第一个 tile 不完整
+  residual_k = K - bK * ceil(K/bK) = 40 - 32*2 = -24
+  偏移后:
+  Tile 0: K=[-24,7]  ← 不完整, 但只在 prologue 处理
+  Tile 1: K=[8,39]   ← 完整
+```
+
+**妙处**: 不完整的 tile 在 prologue（循环外）处理完毕后，mainloop 中所有 tile 都是完整的——无需任何 K 方向的分支判断！
+
+#### 2. Identity Tensor (坐标张量)
+
+```python
+mcA = cute.make_identity_tensor(mA.layout.shape)
+```
+
+创建一个"虚拟"张量，元素值等于自身坐标：`mcA[m, k] = (m, k)`。
+
+对 identity tensor 做与 gA 完全相同的操作（`local_tile` + `domain_offset`），得到 cA。cA 记录了每个 gA 元素在原始矩阵中的坐标，用于判断是否越界。
+
+`domain_offset` 后，越界元素的 K 坐标被"毒化"（变为负数）。
+
+#### 3. 谓词策略：外积式
+
+```
+                K 维度
+              k0   k1   k2   k3
+M    m0  [  p0 |  p0 |  p0 |  p0 ]    ← 同一 M 行, 共享 M 谓词
+维   m1  [  p1 |  p1 |  p1 |  p1 ]
+度   m2  [  p2 |  p2 |  p2 |  p2 ]
+     m3  [ ✗p3 | ✗p3 | ✗p3 | ✗p3 ]    ← M 越界
+
+              ↓               ↓
+          K 有效         K 越界 (< 0)
+          → copy          → if/else 跳过
+
+M 谓词: 存入 tApA (布尔张量, stride_K=0)
+K 谓词: if/else 分支 (仅 prologue 第一个 stage)
+```
+
+**为什么 M/N 用张量, K 用分支?**
+- M/N 谓词对所有 K 位置相同 → 存一份, 重复使用
+- K 谓词只在第一个 tile 需要 → 用 if/else 更简单
+
+#### 4. 谓词张量的形状
+
+```python
+tApA = cute.make_rmem_tensor(
+    cute.make_layout(
+        (tAgA.shape[0][1], cute.size(tAgA, mode=[1]), cute.size(tAgA, mode=[2])),
+        stride=(cute.size(tAgA, mode=[1]), 1, 0),
+    ),
+    cutlass.Boolean,
+)
+```
+
+- `tAgA.shape[0][1]`: copy atom 内的子元素数（rest_v）
+- `mode=[1]`: M 方向的分区数（CPY_M）
+- `mode=[2]`: K 方向的分区数（CPY_K）
+- `stride=(..., ..., 0)`: K 方向 stride=0，所有 K 共享同一谓词
+
+谓词是对 copy atom 粒度的，不是单个元素。一个 128-bit cp.async 要么全做，要么全跳过。
+
+#### 5. SMEM 填零
+
+```python
+tAsA.fill(0)
+tBsB.fill(0)
+cute.arch.sync_threads()
+```
+
+被谓词跳过的 cp.async 不会写入 SMEM。预填 0 确保越界位置是 0，不影响 GEMM 计算（0 × 任意 = 0）。
+
+### Prologue 的谓词逻辑
+
+**第一个 stage（处理 K 残差）:**
+```python
+for k in range(tApA.shape[2]):           # 遍历 CPY_K
+    if cute.elem_less(-1, tAcA[..., k, 0][1]):  # K 坐标 > -1?
+        cute.copy(..., pred=tApA[..., k])         # 有效: 带 M 谓词拷贝
+                                                  # 无效: 跳过 (SMEM 保持 0)
+```
+
+**后续 stage:**
+```python
+for k_tile in range(1, num_stages - 1):
+    if k_tile == k_tile_count:  # 已用完所有 tile?
+        tApA.fill(0)             # 清空谓词 → 全部跳过
+        tBpB.fill(0)
+    cute.copy(..., pred=tApA)   # 整体谓词 (K 全有效)
+```
+
+### Mainloop 的变化
+
+和 V6 结构 **完全一样**！唯一的变化是 cp.async 加上 `pred=`：
+
+```python
+cute.copy(tiled_copy_A, ..., pred=tApA)  # ← 新增 pred=
+cute.copy(tiled_copy_B, ..., pred=tBpB)  # ← 新增 pred=
+```
+
+这是 residual_k 技巧的核心优势：mainloop 不需要任何 K 维度的边界判断，只需要始终传递 M/N 谓词。
+
+### SMEM Epilogue
+
+V6 的直接写回 `cute.copy(atom_copy_out, tCrD, tCgC)` 不支持谓词。V7 引入 SMEM Epilogue 解决：
+
+```
+tCrC (FP32 累加器)
+  → tCrD (转 FP16)
+  → tCsC (SMEM, MMA 布局)   ← autovec_copy
+  sync_threads
+  → tCrC_epilogue (寄存器, Copy 布局) ← autovec_copy
+  → tCgC_epilogue (GMEM)    ← cute.copy + pred
+```
+
+**为什么要经 SMEM?**
+1. MMA 的寄存器布局（tCrD）和 GMEM 的连续布局不匹配
+2. 经 SMEM 中转后可以用 tiled_copy_C 的连续布局写回（高效）
+3. tiled_copy_C 支持 `pred=` 参数（可以做边界检查）
+
+**sC 的 SMEM 布局:**
+- 2D（无 stages），Swizzle(3, 3, **4**)
+- 第三个参数是 4（不是 A/B 的 3），因为 C 的访问模式不同
+- sC 复用 sA 的内存（`recast_ptr`），不额外占用 SMEM
+
+**C 的谓词:**
+同样用外积式：M 存谓词张量 tCpC，N 用 if/else 分支
+
+```python
+for rest_v in range(tCpC.shape[0]):
+    for n in range(tCpC.shape[2]):
+        if cute.elem_less(tCcC[...][1], mC.shape[1]):  # N 坐标有效?
+            cute.copy(..., pred=tCpC[..., n])            # 带 M 谓词写回
+```
+
+### 新增的 API
+
+| API | 用途 |
+|-----|------|
+| `cute.make_identity_tensor(shape)` | 创建坐标张量 |
+| `cute.domain_offset(offset, tensor)` | 偏移张量的访问域 |
+| `cute.elem_less(a, b)` | 编译期/运行期比较 |
+| `cute.make_rmem_tensor(layout, dtype)` | 创建寄存器级张量 (谓词) |
+| `cute.recast_ptr(ptr, dtype)` | 重解释指针类型 (SMEM 复用) |
+| `cute.autovec_copy(src, dst)` | 通用向量化拷贝 |
+| `pred=` 参数 | `cute.copy` 的谓词掩码 |
+
+### 约束变化
+
+| 约束 | V6 | V7 |
+|------|----|----|
+| M | 128 的倍数 | **8 的倍数** |
+| N | 128 的倍数 | **8 的倍数** |
+| K | >= 64 且 32 的倍数 | **>= 1 (任意)** |
+
+8 的倍数要求来自 16 字节对齐：A (M-major) 的列步长 = M × 2 字节，要求 M × 2 ≥ 16 → M ≥ 8。
+
+### 和 tensorop_gemm.py 的对比
+
+V7 的 kernel 结构已经非常接近原版。剩余差异：
+- 无 Threadblock Rasterization（V8 加入）
+- 无 batch 维度（L=1）
+- 无 `epilogue_op`（简化为 identity）
+- A/B/C 的 major mode 硬编码（原版支持行列两种）
+
+### 练习题
+
+1. 取 M=112, N=136, K=40, 手动计算 residual_k, 并画出 Tile 0 和 Tile 1 的有效 K 范围
+2. 如果 K=32（恰好整除），residual_k 是多少？第一个 tile 有没有无效元素？
+3. 为什么 SMEM Epilogue 的 `sC` 可以复用 `sA` 的空间？什么时候开始用 `sC`？
+4. 谓词张量 tApA 的 K 维度 stride=0 意味着什么？为什么这样设计？
+5. 如果不做 `tAsA.fill(0)`, 越界位置的 SMEM 值是什么？会导致什么问题？
 
 ---
 
