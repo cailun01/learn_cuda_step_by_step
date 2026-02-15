@@ -1262,6 +1262,81 @@ for k_tile in range(K // bK):
 
 ---
 
+
+### V1 实现笔记：tensorop_gemm_v1.py
+
+#### V1 与原版的对比
+
+| 特性 | tensorop_gemm.py (原版) | tensorop_gemm_v1.py (V1) |
+|------|------------------------|--------------------------|
+| SMEM 布局 | Swizzle + Layout Atom | 最简 column-major, 无 swizzle |
+| GMEM→SMEM | cp.async (CopyG2SOp) | 同步 CopyUniversalOp |
+| SMEM→Reg | ldmatrix (LdMatrix8x8x16bOp) | autovec_copy |
+| 流水线 | 3-stage SMEM + Register pipeline | 单 stage, 无流水线 |
+| 边界处理 | 谓词系统 + residual_k | 无 (要求矩阵对齐) |
+| Epilogue | RMEM→SMEM→RMEM→GMEM | 直接 RMEM→GMEM |
+| Grid 优化 | Threadblock rasterization | 简单 ceil_div |
+| Batch 维度 | 支持 (L 维度) | 不支持 (2D 矩阵) |
+| 矩阵布局 | 可配置 (row/col major) | 固定 (A=M-major, B=N-major, C=N-major) |
+| 代码行数 | ~1000 行 | ~300 行 |
+
+#### V1 的 Kernel 执行流程
+
+```
+for k_tile in range(K // bK):        # K 方向遍历
+    ┌─────────────────────────────┐
+    │  GMEM → SMEM (同步拷贝)     │   CopyUniversalOp, 128-bit
+    │  sync_threads()             │   所有线程等待 SMEM 写完
+    ├─────────────────────────────┤
+    │  for k_block in range(2):   │   bK=32, mmaK=16, 所以 2 块
+    │    SMEM → Register          │   autovec_copy
+    │    MMA (cute.gemm)          │   Tensor Core m16n8k16
+    ├─────────────────────────────┤
+    │  sync_threads()             │   等待 MMA 完成
+    └─────────────────────────────┘
+
+Epilogue:
+    FP32 → FP16 类型转换
+    Register → GMEM (CopyUniversalOp, 逐元素)
+```
+
+#### V1 中保留的核心 API
+
+```python
+# 1. MMA 原子操作
+op = cute.nvgpu.warp.MmaF16BF16Op(ab_dtype, acc_dtype, (16, 8, 16))
+
+# 2. Tiled MMA: 将 MMA atom 铺排到整个 tile
+tiled_mma = cute.make_tiled_mma(op, atom_layout, permutation_mnk=...)
+
+# 3. MMA 分区: 每个线程负责哪些数据
+thr_mma = tiled_mma.get_slice(tidx)
+tCsA = thr_mma.partition_A(sA)    # SMEM → MMA 视图
+tCsB = thr_mma.partition_B(sB)
+tCgC = thr_mma.partition_C(gC)    # GMEM → MMA 视图
+
+# 4. 寄存器片段: 与 SMEM 分区形状匹配的寄存器空间
+tCrA = tiled_mma.make_fragment_A(tCsA)
+tCrB = tiled_mma.make_fragment_B(tCsB)
+tCrC = tiled_mma.make_fragment_C(tCgC)
+
+# 5. 执行 MMA
+cute.gemm(tiled_mma, tCrC, tCrA[..., k], tCrB[..., k], tCrC)
+```
+
+#### V1 学完后你应该能回答的问题
+
+1. `partition_A(sA)` 返回的 `tCsA` 的 shape `(MMA, MMA_M, MMA_K)` 各维度的含义是什么？
+2. 为什么 `num_k_block = 2`？它和 `bK=32`、`permutation_mnk K=16` 的关系是什么？
+3. `make_fragment_A` 和 `make_fragment_C` 的区别是什么？（提示：数据类型）
+4. 如果把 `atom_layout_mnk` 从 `(2,2,1)` 改成 `(4,1,1)`, 会发生什么？
+
+#### 运行方式
+
+```bash
+python tensorop_gemm_v1.py --M 256 --N 256 --K 256
+```
+
 ## Phase 2：加入 Swizzle SMEM 布局（Version 2）
 
 **在 Version 1 基础上，替换 SMEM 布局**
@@ -1274,6 +1349,120 @@ for k_tile in range(K // bK):
 - 为什么 Tensor Core 需要 swizzle（bank conflict 比 SIMT 更严重）
 - `Swizzle(B, M, S)` 三个参数的含义
 - 如何验证：用 NCU profiler 对比 Version 1 和 Version 2 的 bank conflict 数量
+
+### V2 实现笔记：tensorop_gemm_v2.py
+
+#### V1 → V2 变化清单
+
+| 方面 | V1 | V2 | 说明 |
+|------|----|----|------|
+| SMEM 布局 | `make_layout((128,32), stride=(1,128))` | `compose(swizzle(3,3,3), layout_atom) + tile_to_shape` | **唯一变化** |
+| kernel 签名 | `sA_layout: cute.Layout` | `sA_layout: cute.ComposedLayout` | 类型随布局变化 |
+| `import math` | 无 | `import math` | 计算 `log2` |
+| 新增方法 | 无 | `_make_smem_layout_A`, `_make_smem_layout_B` | 封装 Swizzle 构建逻辑 |
+| Copy 代码 | 不变 | 不变 | Swizzle 对 copy 透明 |
+| MMA 代码 | 不变 | 不变 | Swizzle 对 MMA 透明 |
+| Mainloop | 不变 | 不变 | 完全一样 |
+| Epilogue | 不变 | 不变 | 完全一样 |
+
+#### Swizzle 核心概念
+
+##### 1. 为什么需要 Swizzle？
+
+共享内存有 32 个 bank，每个 bank 宽 4 字节。同一 warp 的 32 个线程同时访问 SMEM 时，如果多个线程落到同一个 bank，就会产生 bank conflict（串行化）。
+
+V1 的简单 column-major 布局 `(128, 32), stride=(1, 128)`：
+```
+地址(bytes) = row * 2   (FP16 = 2 bytes)
+bank = (row * 2 / 4) % 32 = (row / 2) % 32
+```
+MMA 在读取 A 矩阵时，同一 warp 的不同线程需要访问不同行但可能是同一列的数据。在简单布局下，不同列的相同行总是映射到同一个 bank → 严重冲突。
+
+##### 2. Swizzle(B=3, M=3, S=3) 工作原理
+
+`make_swizzle(B, M, S)` 创建一个 bit-level XOR 变换：
+- **B = 3**：XOR 操作涉及 3 个 bit（2³ = 8 种模式）
+- **M = 3**：被 XOR 的"目标位"从 bit 3 开始（即 bit[5:3]）
+- **S = 3**：XOR 的"源位"从 bit 3 开始（即 bit[5:3]）
+
+效果：`swizzled_offset[5:3] = offset[5:3] XOR offset[5:3]`
+
+直观理解：
+- **原来**：不同列的相同行 → 相同 bank（冲突！）
+- **Swizzle 后**：不同列的相同行 → 不同 bank（不冲突！）
+
+##### 3. Layout Atom 概念
+
+Layout Atom 是 Swizzle 操作的最小可重复单元：
+```
+A (M-major): atom = (64, 8), stride=(1, 64)
+  - 64 行 (M 方向): min(bM, 64) = 64
+  - 8 列 (K 方向): 128 bits / 16 bits = 8 个 FP16
+```
+
+##### 4. tile_to_shape 铺展
+
+```
+atom:  (64, 8)
+tile:  (128, 32)
+铺展:  M 方向 128/64=2 份, K 方向 32/8=4 份
+```
+
+`tile_to_shape(layout_atom, (128, 32), (0, 1))` 将 atom 重复铺展到整个 tile，每个子块内部都有相同的 Swizzle 模式。
+
+##### 5. 参数推导过程
+
+```python
+# 输入
+bM = 128, bK = 32, dtype = FP16 (width=16), copy_bits = 128
+
+# 计算
+major_mode_size = min(bM, 64) = 64
+swizzle_bits = int(log2(64 * 16 / 128)) = int(log2(8)) = 3
+swizzle_bits = min(3, 3) = 3
+
+# 构建
+layout_atom_outer = make_layout((64, 8), stride=(1, 64))  # column-major atom
+layout_atom = compose(swizzle(3, 3, 3), 0, layout_atom_outer)
+layout = tile_to_shape(layout_atom, (128, 32), (0, 1))
+```
+
+#### 关键观察
+
+**Swizzle 对使用者完全透明！** kernel 内部代码和 V1 一模一样：
+- `partition_D(sA)` 自动理解 `ComposedLayout`
+- `cute.copy(..., tAsA)` 自动向 Swizzled 地址写入
+- `cute.autovec_copy(tCsA, tCrA)` 自动从 Swizzled 地址读取
+
+你只需要在构造 SMEM 布局时加入 Swizzle，整个 kernel 的其余代码无需修改。
+
+#### 与原版 tensorop_gemm.py 的对比
+
+V2 的 `_make_smem_layout_A` 是原版 `_make_smem_layout_AB` 的简化版：
+- 原版支持 row-major 和 column-major 两种模式 → V2 只处理 column-major
+- 原版的 smem_tiler 是 3D `(M, K, stages)` → V2 是 2D `(M, K)` (单 stage)
+- 原版的 `tile_to_shape` order 是 `(0, 1, 2)` → V2 是 `(0, 1)` (无 stage 维度)
+- 核心 Swizzle 逻辑完全一致
+
+#### 验证方法
+
+用 NCU profiler 对比 bank conflict：
+```bash
+# V1 (预期有大量 bank conflict)
+ncu --metrics l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum \
+    python tensorop_gemm_v1.py --M 256 --N 256 --K 256 --skip_ref_check
+
+# V2 (预期 bank conflict 大幅减少)
+ncu --metrics l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum \
+    python tensorop_gemm_v2.py --M 256 --N 256 --K 256 --skip_ref_check
+```
+
+#### 学完 V2 后的思考题
+
+1. 如果 `bM = 64`（而不是 128），`major_mode_size` 和 `swizzle_bits` 分别是多少？atom 还需要铺展吗？
+2. 为什么 `major_mode_size` 要 cap 在 64？如果不 cap 会怎样？
+3. 如果输入是 row-major（K-major），atom 的 shape 和 stride 会怎么变？
+4. `make_composed_layout` 的第二个参数 `offset=0` 是什么意思？
 
 ---
 
@@ -1397,77 +1586,3 @@ for k_tile in range(K // bK):
 4. **V1 → V3 是核心难点**：Tensor Core 的线程-数据映射和 ldmatrix 的 retile 是最反直觉的部分，建议在这几步花最多时间
 
 ---
-
-# V1 实现笔记：tensorop_gemm_v1.py
-
-## V1 与原版的对比
-
-| 特性 | tensorop_gemm.py (原版) | tensorop_gemm_v1.py (V1) |
-|------|------------------------|--------------------------|
-| SMEM 布局 | Swizzle + Layout Atom | 最简 column-major, 无 swizzle |
-| GMEM→SMEM | cp.async (CopyG2SOp) | 同步 CopyUniversalOp |
-| SMEM→Reg | ldmatrix (LdMatrix8x8x16bOp) | autovec_copy |
-| 流水线 | 3-stage SMEM + Register pipeline | 单 stage, 无流水线 |
-| 边界处理 | 谓词系统 + residual_k | 无 (要求矩阵对齐) |
-| Epilogue | RMEM→SMEM→RMEM→GMEM | 直接 RMEM→GMEM |
-| Grid 优化 | Threadblock rasterization | 简单 ceil_div |
-| Batch 维度 | 支持 (L 维度) | 不支持 (2D 矩阵) |
-| 矩阵布局 | 可配置 (row/col major) | 固定 (A=M-major, B=N-major, C=N-major) |
-| 代码行数 | ~1000 行 | ~300 行 |
-
-## V1 的 Kernel 执行流程
-
-```
-for k_tile in range(K // bK):        # K 方向遍历
-    ┌─────────────────────────────┐
-    │  GMEM → SMEM (同步拷贝)     │   CopyUniversalOp, 128-bit
-    │  sync_threads()             │   所有线程等待 SMEM 写完
-    ├─────────────────────────────┤
-    │  for k_block in range(2):   │   bK=32, mmaK=16, 所以 2 块
-    │    SMEM → Register          │   autovec_copy
-    │    MMA (cute.gemm)          │   Tensor Core m16n8k16
-    ├─────────────────────────────┤
-    │  sync_threads()             │   等待 MMA 完成
-    └─────────────────────────────┘
-
-Epilogue:
-    FP32 → FP16 类型转换
-    Register → GMEM (CopyUniversalOp, 逐元素)
-```
-
-## V1 中保留的核心 API
-
-```python
-# 1. MMA 原子操作
-op = cute.nvgpu.warp.MmaF16BF16Op(ab_dtype, acc_dtype, (16, 8, 16))
-
-# 2. Tiled MMA: 将 MMA atom 铺排到整个 tile
-tiled_mma = cute.make_tiled_mma(op, atom_layout, permutation_mnk=...)
-
-# 3. MMA 分区: 每个线程负责哪些数据
-thr_mma = tiled_mma.get_slice(tidx)
-tCsA = thr_mma.partition_A(sA)    # SMEM → MMA 视图
-tCsB = thr_mma.partition_B(sB)
-tCgC = thr_mma.partition_C(gC)    # GMEM → MMA 视图
-
-# 4. 寄存器片段: 与 SMEM 分区形状匹配的寄存器空间
-tCrA = tiled_mma.make_fragment_A(tCsA)
-tCrB = tiled_mma.make_fragment_B(tCsB)
-tCrC = tiled_mma.make_fragment_C(tCgC)
-
-# 5. 执行 MMA
-cute.gemm(tiled_mma, tCrC, tCrA[..., k], tCrB[..., k], tCrC)
-```
-
-## V1 学完后你应该能回答的问题
-
-1. `partition_A(sA)` 返回的 `tCsA` 的 shape `(MMA, MMA_M, MMA_K)` 各维度的含义是什么？
-2. 为什么 `num_k_block = 2`？它和 `bK=32`、`permutation_mnk K=16` 的关系是什么？
-3. `make_fragment_A` 和 `make_fragment_C` 的区别是什么？（提示：数据类型）
-4. 如果把 `atom_layout_mnk` 从 `(2,2,1)` 改成 `(4,1,1)`, 会发生什么？
-
-## 运行方式
-
-```bash
-python tensorop_gemm_v1.py --M 256 --N 256 --K 256
-```
