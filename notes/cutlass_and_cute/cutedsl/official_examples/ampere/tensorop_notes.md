@@ -1879,7 +1879,7 @@ V5 新增约束: `K >= 64` (至少 2 个 k-tile)。因为 prologue 需要填充 
 
 ---
 
-## Phase 6：寄存器流水线（Version 6）
+## Phase 6：寄存器流水线（Version 6）✅
 
 **在 SMEM 流水线基础上，再加寄存器级流水线**
 
@@ -1890,6 +1890,186 @@ V5 新增约束: `K >= 64` (至少 2 个 k-tile)。因为 prologue 需要填充 
 - 为什么需要两层流水线：SMEM 流水线隐藏 GMEM 延迟，寄存器流水线隐藏 SMEM 延迟
 - 指令交错的原理：让不同执行单元（内存单元、Tensor Core）同时忙碌
 - 到这一步，你的 mainloop 应该和 `tensorop_gemm.py` 的主循环基本一致了
+
+### V6 实现笔记：tensorop_gemm_v6.py
+
+#### V5 → V6 对比总览
+
+| 方面 | V5 (无寄存器流水线) | V6 (寄存器流水线 + 指令交错) |
+|------|-------------------|---------------------------|
+| 寄存器预取 | 无 | 主循环前预取 k_block=0 |
+| k_block 循环 | `range(num_k_block)` | `cutlass.range(num_k_block, unroll_full=True)` |
+| ldmatrix 时机 | 加载当前 k_block | 预加载下一个 k_block (load next) |
+| GEMM 时机 | 紧接 ldmatrix | 使用上次加载的数据 (compute current) |
+| SMEM wait 位置 | k_tile 循环开头 | k_block 循环的最后一个 k_block |
+| GMEM→SMEM | k_tile 循环开头一次性发 | 拆分: copy A → GEMM → copy B |
+| 管道推进 | k_tile 循环末尾 | k_block==0 时 (在 GEMM 之后) |
+| 与原版差距 | mainloop 结构不同 | mainloop 基本一致! |
+
+#### 核心概念 1: "Load Next, Compute Current" 模式
+
+V5 的 k_block 循环 (串行):
+```python
+for k_block in range(num_k_block):
+    ldmatrix(k_block)   # 加载当前 → LSU 忙, MMA 空闲
+    gemm(k_block)       # 计算当前 → MMA 忙, LSU 空闲
+```
+
+V6 的 k_block 循环 (流水线):
+```python
+# 预取: ldmatrix(0) 在 mainloop 之前完成
+for k_block in cutlass.range(num_k_block, unroll_full=True):
+    ldmatrix(k_block_next)  # 加载下一个 → LSU 忙
+    gemm(k_block)           # 计算当前   → MMA 忙 (与 ldmatrix 并行!)
+```
+
+关键: `tCrA[k_block]` 和 `tCrA[k_block_next]` 是不同的寄存器槽位,
+所以加载和计算之间没有数据依赖, GPU 可以让 LSU 和 MMA 同时工作。
+
+#### 核心概念 2: 寄存器预取 (Register Prefetch)
+
+```python
+# 主循环之前:
+tCsA_p = tCsA_copy_view[None, None, None, smem_pipe_read]  # stage 0
+if num_k_block > 1:
+    cp_async_wait_group(stages - 2)  # 确保 stage 0 就绪
+    sync_threads()
+    # 预取 k_block=0 到寄存器
+    cute.copy(tiled_copy_s2r_A, tCsA_p[None, None, 0], tCrA_copy_view[None, None, 0])
+    cute.copy(tiled_copy_s2r_B, tCsB_p[None, None, 0], tCrB_copy_view[None, None, 0])
+```
+
+这个预取是必要的, 因为 mainloop 中 GEMM 使用的是 "上一次加载" 的数据:
+- k_block=0 的 GEMM 需要 `tCrA[0]`, 这份数据来自 **此处的预取** (或上一个 k_tile 的 last k_block)
+- 如果没有这个预取, 第一次 GEMM 就没有数据可用
+
+#### 核心概念 3: wait/sync 推迟到最后一个 k_block
+
+V5 在每个 k_tile 的开头 wait + sync:
+```python
+for k_tile:
+    wait_group(1)   # 等待当前 stage
+    sync_threads()
+    # ... 计算所有 k_block ...
+```
+
+V6 将 wait/sync 推迟到 k_block 循环的最后一个 k_block:
+```python
+for k_tile:
+    for k_block:
+        if k_block == num_k_block - 1:     # 最后一个
+            tCsA_p = tCsA_copy_view[..., smem_pipe_read]  # 指向下一个 stage
+            wait_group(1)
+            sync_threads()
+        ldmatrix(k_block_next)  # 如果是 last, 从新 stage 加载 k_block=0
+```
+
+为什么推迟?
+- 在处理当前 stage 的前面几个 k_block 时, 不需要下一个 stage 就绪
+- 推迟等待给了 cp.async 更多时间完成, 减少了 stall
+
+时间线:
+```
+k_block=0: ldmatrix[1] | cp.async A | GEMM[0] | cp.async B | commit
+                ↑ 还在用当前 stage, 不需要等下一个
+k_block=1: wait + sync | ldmatrix[0] from new stage | GEMM[1]
+                ↑ 这里才需要下一个 stage 就绪
+```
+
+#### 核心概念 4: 指令交错 — copy A → GEMM → copy B
+
+V5 把 GMEM→SMEM 的 copy A 和 copy B 放在一起:
+```python
+cp.async(A)   # LSU 忙
+cp.async(B)   # LSU 忙
+# ... 计算 ...   # MMA 忙, LSU 空闲
+```
+
+V6 将它们拆开, 把 GEMM 夹在中间:
+```python
+cp.async(A)   # LSU 忙
+GEMM          # MMA 忙, cp.async(A) 可能还在执行 → 并行!
+cp.async(B)   # LSU 忙, GEMM 刚结束
+```
+
+这样 memory 和 compute 指令交替出现, 让 GPU 的不同执行单元更均匀地忙碌。
+
+#### 核心概念 5: `cutlass.range(n, unroll_full=True)`
+
+```python
+for k_block in cutlass.range(num_k_block, unroll_full=True):
+    if k_block == 0: ...           # 编译期条件
+    if k_block == num_k_block - 1: ...  # 编译期条件
+```
+
+与 `range()` 的区别:
+- `range()`: 生成 Python 层面的循环, 条件在 JIT 编译时展开
+- `cutlass.range(n, unroll_full=True)`: 显式指示 **完全展开** 循环体
+
+对于 `num_k_block = 2`, 展开后等价于:
+```python
+# k_block = 0:
+ldmatrix(1); cp.async(A); GEMM(0); cp.async(B); commit; advance
+# k_block = 1:
+update tCsA_p; wait; sync; ldmatrix(0); GEMM(1)
+```
+
+所有 `if k_block == ...` 条件在编译期解析, 生成的 PTX 没有任何运行时分支。
+
+#### 核心概念 6: smem_pipe_read 推进时机变化
+
+V5 在 k_tile 循环末尾推进:
+```python
+for k_tile:
+    # ... 计算 ...
+    smem_pipe_write = smem_pipe_read
+    smem_pipe_read = (smem_pipe_read + 1) % num_stages
+```
+
+V6 在 k_block==0 时推进 (在 GEMM 之后):
+```python
+for k_block:
+    ...
+    if k_block == 0:
+        commit_group()
+        smem_pipe_write = smem_pipe_read
+        smem_pipe_read = (smem_pipe_read + 1) % num_stages
+```
+
+这意味着: 在 `k_block == num_k_block - 1` 读取 `smem_pipe_read` 时,
+它已经是 **下一个** stage 的索引 (在 k_block==0 时就推进了)。
+
+流程验证 (k_tile=0):
+```
+初始: pipe_read=0, pipe_write=2
+
+k_block=0:
+  ldmatrix[1] from tCsA_p (stage 0)
+  GEMM[0]
+  commit, pipe_write=0, pipe_read=1  ← 此时就推进了!
+
+k_block=1 (last):
+  tCsA_p → stage [pipe_read=1]      ← 使用已推进的值
+  wait, sync
+  ldmatrix[0] from stage 1           ← 正确!
+  GEMM[1]
+```
+
+#### 与原版 tensorop_gemm.py 的对比
+
+V6 的 mainloop 已经和原版基本一致! 唯一的差异:
+1. **谓词 (pred=)**: 原版有 `pred=tApA`, V6 没有 → V7 加入
+2. **残差 K 处理**: 原版有 `residual_k` + `domain_offset`, V6 没有 → V7 加入
+3. **Epilogue**: 原版经 SMEM 中转 + tiled_copy_C, V6 直接写回 → V8 加入
+4. **Rasterization**: 原版有 `raster_tile`, V6 没有 → V8 加入
+
+#### 思考题
+
+1. 如果 `num_k_block = 1`, 寄存器流水线还有意义吗？(提示: 只有 1 个 k_block, 无法重叠)
+2. 为什么 `copy A` 放在 GEMM 前, `copy B` 放在 GEMM 后, 而不是反过来？
+3. V6 相比 V5, 寄存器用量增加了吗？(提示: 寄存器 fragment 大小不变, 只是使用方式变了)
+4. 如果去掉 `unroll_full=True`, 会有什么影响？(提示: 运行时分支)
+5. 画出 k_tile=0,1 的完整流水线时间线, 标注每条指令属于哪个执行单元
 
 ---
 
