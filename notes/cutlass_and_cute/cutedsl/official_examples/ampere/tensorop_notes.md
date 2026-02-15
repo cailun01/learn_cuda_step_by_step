@@ -1595,13 +1595,103 @@ V3 的 ldmatrix 逻辑是原版第 531-559 行的简化:
 **替换同步 GMEM→SMEM 拷贝为异步拷贝，但仍是单阶段**
 
 - 引入 `CopyG2SOp`（`cp.async` 指令）
-- 引入 `make_tiled_copy_tv`：为 GMEM→SMEM 创建 tiled copy
 - 引入 `cp_async_commit_group` 和 `cp_async_wait_group`
 
 **你将学到**：
 - `cp.async` 的本质：数据从 GMEM 直接搬到 SMEM，不经过寄存器
-- thread layout 和 value layout 如何根据 major mode 选择
+- `commit_group` / `wait_group` 的同步模型
 - 为什么 `num_bits_per_copy=128` 很重要（128-bit 对齐）
+
+### V4 实现笔记：tensorop_gemm_v4.py
+
+#### V3 → V4 变化清单
+
+| 方面 | V3 | V4 | 说明 |
+|------|----|----|------|
+| GMEM→SMEM copy atom | `CopyUniversalOp()` | `CopyG2SOp(cache_mode=GLOBAL)` | **核心变化** |
+| 同步原语 | `sync_threads()` | `commit_group() + wait_group(0) + sync_threads()` | **新增** |
+| 线程/值布局 | 不变 | 不变 | copy atom 可替换 |
+| SMEM 布局 | Swizzle (不变) | Swizzle (不变) | |
+| SMEM→Register | ldmatrix (不变) | ldmatrix (不变) | |
+| MMA | 不变 | 不变 | |
+| Epilogue | 不变 | 不变 | |
+
+#### 核心概念：cp.async 指令
+
+##### 同步拷贝 vs 异步拷贝
+
+```
+V3 (同步 CopyUniversalOp):
+  LDG.128 r0, [gmem_addr]    ← GMEM → 寄存器 (线程阻塞等待)
+  STS.128 [smem_addr], r0    ← 寄存器 → SMEM
+  占用 4 个 32-bit 寄存器, 线程必须等 GMEM 数据到达
+
+V4 (异步 CopyG2SOp / cp.async):
+  CP.ASYNC.CG.SHARED.GLOBAL [smem_addr], [gmem_addr], 16
+  → 硬件 DMA 直接搬, 不经过任何寄存器
+  → 线程不阻塞, 可以继续执行后续指令
+  → 通过 commit_group + wait_group 控制同步
+```
+
+##### commit_group / wait_group 机制
+
+```
+cp.async A_tile0    ← 非阻塞, 硬件在后台搬
+cp.async B_tile0    ← 非阻塞
+
+commit_group()      ← 将上面的 cp.async 打包成 "组 0"
+                       好比 "这一批快递打包发出了"
+
+wait_group(0)       ← 等待直到未完成的组数 ≤ 0
+                       即: 等待所有组完成
+                       V4 用 wait_group(0) 因为是单阶段
+
+sync_threads()      ← 确保所有线程都能看到 SMEM 数据
+```
+
+`wait_group(N)` 的参数 N 的含义：等待到只剩 N 个组还未完成。
+- `wait_group(0)`: 全等 (V4 单阶段)
+- `wait_group(1)`: 允许 1 组在路上 (V5 多阶段会用)
+
+##### CopyG2SOp 的参数
+
+```python
+cute.nvgpu.cpasync.CopyG2SOp(
+    cache_mode=cute.nvgpu.cpasync.LoadCacheMode.GLOBAL
+)
+```
+
+`cache_mode = GLOBAL` (对应 PTX 的 `.CG` 修饰符):
+- 数据只缓存在 L2, 不缓存在 L1
+- 适合流式访问模式: 数据加载到 SMEM 后只用一次就不需要了
+- 避免污染 L1 cache
+
+##### 为什么 V4 仍然是单阶段？
+
+V4 的 mainloop:
+```
+for k_tile:
+    cp.async (发起)  →  commit  →  wait(0)  →  sync  →  计算  →  sync
+```
+
+虽然 cp.async 是非阻塞的，但我们立即 `wait_group(0)` 等待完成，所以实际上和同步没什么区别。V4 的意义是:
+1. **更少的寄存器占用**: 不需要寄存器做中转
+2. **更少的指令**: 一条 cp.async 替代 LDG + STS 两条
+3. **为 V5 铺路**: commit/wait 机制是多阶段流水线的基础
+
+#### 与原版 tensorop_gemm.py 的对比
+
+V4 的 `CopyG2SOp` 和原版第 198-204 行完全一致:
+- `cache_mode=LoadCacheMode.GLOBAL` ✓
+- `num_bits_per_copy=128` ✓
+- 线程/值布局结构一致 (原版更通用, 支持 row-major)
+
+#### 学完 V4 后的思考题
+
+1. 如果去掉 `cp_async_commit_group()` 会怎样？(提示: 没有提交, wait 没有目标)
+2. `wait_group(0)` 改为 `wait_group(1)` 会怎样？(提示: V5 的关键)
+3. `cache_mode=GLOBAL` vs 不指定 cache_mode 有什么区别？
+4. 为什么 cp.async 需要 128-bit 对齐？如果数据不对齐会怎样？
 
 ---
 
