@@ -2091,7 +2091,7 @@ V6 的 mainloop 已经和原版基本一致! 唯一的差异:
 
 ---
 
-## Phase 8：Rasterization（Version 8 = 完整版）
+## Phase 8：Rasterization（Version 8 = 完整版）✅
 
 **最终添加 Threadblock Rasterization 性能优化**
 
@@ -2099,7 +2099,7 @@ V6 的 mainloop 已经和原版基本一致! 唯一的差异:
 - `raster_factor` 的选择逻辑
 - 提高 L2 cache 对 A 矩阵的命中率
 
-**到这里，你就还原出了完整的 `tensorop_gemm.py`。**
+**到这里，你就还原出了完整的 `tensorop_gemm.py`！**
 
 ---
 
@@ -2116,6 +2116,124 @@ V6 的 mainloop 已经和原版基本一致! 唯一的差异:
 | **V6** | 寄存器流水线 + 指令交错 | Kernel 10 (warptiling) |
 | **V7** | 谓词 + 边界处理 + SMEM Epilogue | — |
 | **V8** | Rasterization | 完整版 |
+
+---
+
+## V8 实现笔记：tensorop_gemm_v8.py
+
+### 概述
+
+V8 是最后一步，也是最简单的一步。在 V7 的全部优化基础上，仅加入 **Threadblock Rasterization**，优化 L2 cache 对 A 矩阵的命中率。到这里，kernel 的结构已经和原版 `tensorop_gemm.py` 完全一致。
+
+### 核心新概念：Threadblock Rasterization
+
+#### 问题：默认 CTA 调度的 L2 低效
+
+GPU 按 `blockIdx` 线性调度 CTA。默认情况下，相邻 CTA 处理相邻的列（N 方向 tile）：
+
+```
+默认调度 (grid = 4×8, 按行遍历):
+  CTA 0 → (0,0)   CTA 1 → (0,1)   ...   CTA 7 → (0,7)
+  CTA 8 → (1,0)   CTA 9 → (1,1)   ...  CTA 15 → (1,7)
+  ...
+```
+
+CTA 0 和 CTA 8 处理同一列（N=0）但不同行（M=0, M=1），它们需要 A 矩阵的不同列块。如果 CTA 0 处理完后 CTA 8 才开始，A 的数据可能已经被 L2 cache 驱逐。
+
+#### 解决方案：重映射 grid
+
+Rasterization 改变 `blockIdx` 到 tile 坐标的映射：
+
+```python
+raster_tile(i, j, f):
+    tile_x = i // f        # M 方向
+    tile_y = (i % f) + j*f # N 方向
+```
+
+```
+Rasterization (factor=4, grid 重映射为 16×2):
+  CTA  0 → (0,0)   CTA  1 → (0,1)   CTA  2 → (0,2)   CTA  3 → (0,3)
+  CTA  4 → (1,0)   CTA  5 → (1,1)   CTA  6 → (1,2)   CTA  7 → (1,3)
+  ...
+  CTA 16 → (0,4)   CTA 17 → (0,5)   CTA 18 → (0,6)   CTA 19 → (0,7)
+  ...
+
+连续 4 个 CTA (如 CTA 0-3) 处理同一 M 行, 共享 A 的同一列块!
+→ L2 cache 对 A 的命中率大幅提高
+```
+
+#### `raster_factor` 的选择
+
+```python
+grid_dim_n = N_tiles
+if grid_dim_n > 5:    factor = 8   # 很多 N tile → 分大组
+elif grid_dim_n > 2:  factor = 4
+elif grid_dim_n > 1:  factor = 2
+else:                 factor = 1   # 只有 1 列 → 无需重映射
+```
+
+选择准则：
+- factor 越大 → 每组共享 A 的 CTA 越多 → L2 命中率越高
+- factor 越大 → `ceil(N_tiles / factor)` 的上取整浪费越大 → 更多 no-op CTA
+- 通过阈值平衡两者
+
+#### Grid 重映射
+
+```python
+原始 grid:    (M_tiles, N_tiles, 1)
+重映射 grid:  (M_tiles * factor, ceil(N_tiles / factor), 1)
+```
+
+重映射后 grid 可能比实际大（因为 `ceil` 向上取整），kernel 开头需要 **Early Exit**：
+
+```python
+if grid_dim[0] <= offset_tile_x or grid_dim[1] <= offset_tile_y:
+    pass  # No-op CTA, 提前退出
+else:
+    # 实际计算
+```
+
+### V8 相比 V7 的代码变化
+
+| 位置 | 变化 |
+|------|------|
+| `__init__` | 无变化 |
+| `raster_tile()` | **新增方法** (3 行) |
+| `__call__` | 加入 raster_factor 计算 + grid 重映射 |
+| `kernel` 签名 | 新增 `rasterization_factor: cutlass.Int32` 参数 |
+| `kernel` 入口 | 新增 `raster_tile` + Early Exit |
+| `kernel` 主体 | 缩进到 `else` 分支内, 用 `offset_tile_x/y` 替换 `bidx/bidy` |
+| `kernel` 计算逻辑 | **完全不变** |
+
+总共新增约 20 行代码，其余仅是缩进调整。
+
+### 和 tensorop_gemm.py 的最终对比
+
+| 特性 | V8 | 原版 |
+|------|----|----|
+| Tensor Core MMA | ✓ | ✓ |
+| Swizzle SMEM | ✓ | ✓ |
+| ldmatrix | ✓ | ✓ |
+| cp.async | ✓ | ✓ |
+| 3-stage SMEM pipeline | ✓ | ✓ |
+| Register pipeline | ✓ | ✓ |
+| 谓词 + residual_k | ✓ | ✓ |
+| SMEM Epilogue | ✓ | ✓ |
+| Rasterization | ✓ | ✓ |
+| Batch (L > 1) | ✗ | ✓ |
+| 多种 major mode | ✗ (固定 M/N/N-major) | ✓ |
+| epilogue_op | ✗ | ✓ |
+| mark_layout_dynamic | ✗ | ✓ |
+
+核心计算逻辑 100% 一致，差异仅在参数化和泛型支持上。
+
+### 练习题
+
+1. 取 M=512, N=1024, K=256, 计算 grid_dim、raster_factor、remap_grid, 并画出前 16 个 CTA 的 tile 映射
+2. 如果 N_tiles=3, factor=4, remap 后会产生多少 no-op CTA? 为什么原版选择 factor=4 而不是更大的值?
+3. 为什么 Rasterization 对 A 的 L2 命中率有帮助, 但对 B 没有? (提示: 思考哪些 CTA 共享 A / B 的数据)
+4. 如果把 factor 设为 N_tiles (即每组包含所有 N tile), 会怎样? 这和不做 Rasterization 有什么区别?
+5. 对比 V1 到 V8, 哪一步的代码改动最大? 哪一步的性能提升最显著? (可以用 NCU 实际测量)
 
 ---
 
