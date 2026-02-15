@@ -1481,6 +1481,113 @@ ncu --metrics l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum \
 
 这是 `tensorop_gemm.py` 中**最难理解的部分之一**，单独拆出来很有必要。
 
+### V3 实现笔记：tensorop_gemm_v3.py
+
+#### V2 → V3 变化清单
+
+| 方面 | V2 | V3 | 说明 |
+|------|----|----|------|
+| SMEM→Reg 拷贝 | `cute.autovec_copy(tCsA[...], tCrA[...])` | `cute.copy(tiled_copy_s2r_A, tCsA_copy_view[...], tCrA_copy_view[...])` | **唯一变化** |
+| 新增 copy atom | 无 | `LdMatrix8x8x16bOp(True, 4)` | ldmatrix PTX 指令 |
+| 新增 tiled copy | 无 | `make_tiled_copy_A/B` | 匹配 MMA 线程布局 |
+| 新增操作 | 无 | `retile(tCrA)` | 寄存器视图重组 |
+| SMEM 布局 | Swizzle (不变) | Swizzle (不变) | |
+| GMEM→SMEM | 同步 (不变) | 同步 (不变) | |
+| MMA | 不变 | 不变 | |
+| Epilogue | 不变 | 不变 | |
+
+#### 核心概念：双视图 (Dual View)
+
+V3 最重要的概念是**同一组物理寄存器有两种不同的 "看法"**：
+
+```
+┌─────────────────────────────────────────────────────┐
+│  物理寄存器: r0, r1, r2, r3, r4, r5, r6, r7, ...   │
+│                                                     │
+│  MMA 视图 (tCrA):                                   │
+│    形状 = (MMA, MMA_M, MMA_K)                       │
+│    用途: cute.gemm(mma, C, tCrA[..], tCrB[..], C)  │
+│                                                     │
+│  Copy 视图 (tCrA_copy_view = retile(tCrA)):         │
+│    形状 = (CPY, CPY_M, CPY_K)  ← 不同的形状!       │
+│    用途: cute.copy(s2r, src, tCrA_copy_view[..])    │
+│                                                     │
+│  两个视图是同一组寄存器, 只是 "逻辑分区" 不同。      │
+│  ldmatrix 写入 copy 视图 → MMA 从 MMA 视图读取      │
+│  → 数据是同一份, 寄存器不需要 shuffle。              │
+└─────────────────────────────────────────────────────┘
+```
+
+#### V3 新增 API 详解
+
+##### 1. `LdMatrix8x8x16bOp(transposed, num_matrices)`
+
+对应 PTX 指令: `ldmatrix.sync.aligned.m8n8.x4.shared.b16`
+
+参数:
+- `transposed = True`: A 是 M-major (column-major), 数据在 SMEM 中沿 M 连续, 但 MMA 需要特定的 "转置" 格式 → 使用 `ldmatrix.trans`
+- `num_matrices = 4`: 一次加载 4 个 8×8 矩阵 = 4 × 128 bits = 512 bits/warp = 16 bytes/thread
+
+为什么 `num_matrices = 4`？
+- 每个 8×8 矩阵包含 64 个 FP16 = 128 bytes
+- 4 个矩阵 = 512 bytes, 由 32 个线程协作加载
+- 每线程 16 bytes = 128 bits, 最大化 SMEM 带宽利用
+
+##### 2. `make_tiled_copy_A(atom, tiled_mma)` / `make_tiled_copy_B(atom, tiled_mma)`
+
+根据 `tiled_mma` 的线程布局自动生成匹配的 TiledCopy:
+- 线程映射: 确保 thread i 加载的数据恰好是 MMA 中 thread i 需要的
+- 值映射: 确保每个线程加载的元素数量与 MMA 的需求一致
+
+对比 V2 中手动创建的 `make_tiled_copy_tv`:
+- `make_tiled_copy_tv`: 手动指定 thread_layout 和 value_layout (用于 GMEM→SMEM)
+- `make_tiled_copy_A/B`: 自动从 MMA 推导布局 (用于 SMEM→Register)
+
+##### 3. `thr_copy.retile(fragment)`
+
+将 MMA 创建的寄存器片段 "重新分区" 为 copy 期望的形状:
+- 输入: `tCrA`, 形状 = `(MMA, MMA_M, MMA_K)` — MMA 的视图
+- 输出: `tCrA_copy_view`, 形状 = `(CPY, CPY_M, CPY_K)` — copy 的视图
+- 底层: 同一组物理寄存器, 只是逻辑索引不同
+
+##### 4. `thr_copy.partition_S(sA)` (用于 ldmatrix)
+
+和 V2 中的 `thr_mma.partition_A(sA)` 类似, 但用 ldmatrix 的线程布局来划分:
+- `thr_mma.partition_A(sA)` → `tCsA`: MMA 如何看 SMEM
+- `thr_copy_ldmatrix_A.partition_S(sA)` → `tCsA_copy_view`: ldmatrix 如何看 SMEM
+
+#### permutation_mnk 中 `*2` 的完整解释
+
+V1/V2 中我们保留了 `atom_N * mmaN * 2` 但没有完全解释。现在有了 ldmatrix, 可以解释了:
+
+```python
+permutation_mnk = (
+    atom_M * mma_M,          # 2 * 16 = 32  (M 方向)
+    atom_N * mma_N * 2,      # 2 * 8 * 2 = 32  (N 方向, *2 匹配 ldmatrix)
+    atom_K * mma_K,          # 1 * 16 = 16  (K 方向)
+)
+```
+
+`* 2` 的原因:
+- `ldmatrix.x4` 一次加载 4 个 8×8 矩阵, 每个 warp 在 N 方向覆盖 `8 * 2 = 16` 个元素
+- 如果 permutation_N = `atom_N * mmaN = 2 * 8 = 16`, 每个 warp 只覆盖 8
+- 乘以 2 使得 permutation_N = 32, 每个 warp 在 N 方向覆盖 16, 与 ldmatrix 的加载粒度对齐
+- 这确保了 SMEM→Register 的拷贝是"最大合并"的
+
+#### 与原版 tensorop_gemm.py 的对比
+
+V3 的 ldmatrix 逻辑是原版第 531-559 行的简化:
+- 原版根据 `a_major_mode` 动态选择 `transposed` → V3 固定为 `True` (M-major)
+- 原版在多阶段 pipeline 中使用, 有 `tCsA_copy_view[None, None, None, smem_pipe_read]` → V3 无 pipeline, 直接 `tCsA_copy_view[None, None, k_block]`
+- 核心 API 调用完全一致
+
+#### 学完 V3 后的思考题
+
+1. 如果 A 改为 K-major (row-major), `LdMatrix8x8x16bOp` 的 `transposed` 应该改为什么？
+2. `retile` 只改变逻辑形状, 不改变物理寄存器。那为什么不能直接用 MMA 的分区做 ldmatrix copy？(提示: ldmatrix 和 MMA 的线程-数据映射不同)
+3. `make_tiled_copy_A(atom, tiled_mma)` vs `make_tiled_copy_tv(atom, thread_layout, value_layout)` 的区别是什么？什么时候用哪个？
+4. 如果去掉 V2 的 Swizzle, ldmatrix 还能正常工作吗？性能会怎样？
+
 ---
 
 ## Phase 4：加入异步拷贝 cp.async（Version 4）
