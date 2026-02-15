@@ -1695,7 +1695,7 @@ V4 的 `CopyG2SOp` 和原版第 198-204 行完全一致:
 
 ---
 
-## Phase 5：多阶段流水线（Version 5）
+## Phase 5：多阶段流水线（Version 5）✅
 
 **将单阶段扩展为 3 阶段流水线**
 
@@ -1709,6 +1709,173 @@ V4 的 `CopyG2SOp` 和原版第 198-204 行完全一致:
 - Prologue 的结构：第一个 stage 特殊处理，后续 stage 通用处理
 
 这一步对应 blog 中 "double buffering" 的概念，但更进一步。
+
+### V5 实现笔记：tensorop_gemm_v5.py
+
+#### V4 → V5 对比总览
+
+| 方面 | V4 (单阶段 cp.async) | V5 (3 阶段流水线) |
+|------|---------------------|-------------------|
+| SMEM 布局维度 | 2D: `(bM, bK)` | 3D: `(bM, bK, num_stages)` |
+| SMEM 用量 | 1 份 buffer | 3 份 buffer (3x) |
+| tAsA 形状 | `(CPY, CPY_M, CPY_K)` | `(CPY, CPY_M, CPY_K, PIPE)` |
+| tCsA_copy_view | `(CPY, CPY_M, CPY_K)` | `(CPY, CPY_M, CPY_K, PIPE)` |
+| Prologue | 无 | 预取 2 个 stage |
+| Mainloop wait | `wait_group(0)` 全等 | `wait_group(1)` 允许 1 组未完成 |
+| GMEM/计算重叠 | 无 (等完再算) | 有 (一边算一边搬) |
+| Drain | 无 | `wait_group(0)` 清空残余 |
+
+#### 核心概念 1: 三段式结构
+
+V5 的 kernel 分为三段：
+
+```
+┌─────────────────────────────────────────────────────┐
+│ Prologue (序言):                                     │
+│   填充 stage 0 和 stage 1                            │
+│   → 2 个 commit_group                                │
+├─────────────────────────────────────────────────────┤
+│ Mainloop (主循环):                                   │
+│   for k_tile in range(k_tile_count):                 │
+│     wait_group(1) → sync                             │
+│     cp.async next → commit (非阻塞)                  │
+│     compute current stage (ldmatrix + gemm)           │
+│     advance pipe_read / pipe_write                   │
+├─────────────────────────────────────────────────────┤
+│ Drain (排空):                                        │
+│   wait_group(0) → sync                               │
+│   → 确保所有 cp.async 完成                           │
+└─────────────────────────────────────────────────────┘
+```
+
+#### 核心概念 2: 为什么是 3 阶段而不是 2 阶段
+
+**2 阶段 (双缓冲)**:
+```
+时间 →
+Stage 0: [load 0][compute 0]          [load 2][compute 2]
+Stage 1:         [load 1][compute 1]          [load 3]
+                         ↑ 必须等 load 1 完成才能开始 load 2
+                         ↑ 因为只有 2 个 buffer, compute 0 占着 stage 0
+```
+问题: load 和 compute 不能真正重叠, 因为没有空闲 buffer 来接收新数据。
+
+**3 阶段 (三缓冲)**:
+```
+时间 →
+Stage 0: [load 0]  [compute 0]          [load 3]  [compute 3]
+Stage 1:    [load 1]  [compute 1]          [load 4]
+Stage 2:       [load 2]  [compute 2]
+                    ↑ load 2 和 compute 0 同时进行!
+                    ↑ stage 2 是空闲的, 可以接收新数据
+```
+关键: 同一时刻有 3 种状态的 buffer:
+- 1 个在被**计算** (pipe_read)
+- 1 个已**加载完**等待被计算
+- 1 个正在被**加载** (pipe_write)
+
+#### 核心概念 3: `wait_group(num_stages - 2)` = `wait_group(1)`
+
+```python
+cute.arch.cp_async_wait_group(self.num_stages - 2)  # = wait_group(1)
+```
+
+含义: 等待到未完成的 cp.async 组数 ≤ 1。
+
+为什么是 `stages - 2 = 1`?
+- 我们有 3 个 stage (buffer)
+- 1 个要用来计算 → 必须已完成
+- 1 个允许还在加载 → 未完成的那 1 组
+- 1 个空闲 (刚用完的) → 给下一次 cp.async 写入
+- 所以只需要等到 ≤ 1 组未完成
+
+对比:
+- `wait_group(0)`: 等全部完成, 无重叠 (V4 的做法)
+- `wait_group(1)`: 允许 1 组在路上, 实现重叠 (V5)
+- `wait_group(2)`: 允许 2 组在路上 (如果用 4 阶段)
+
+#### 核心概念 4: 循环缓冲 (Circular Buffer)
+
+```python
+smem_pipe_read = 0                    # 初始: 读 stage 0
+smem_pipe_write = num_stages - 1      # 初始: 写 stage 2
+
+# 每次迭代结束时:
+smem_pipe_write = smem_pipe_read      # 刚用完的 stage → 可写
+smem_pipe_read = smem_pipe_read + 1   # 下一个要读的
+if smem_pipe_read == num_stages:
+    smem_pipe_read = 0                # 回绕
+```
+
+指针旋转过程 (以 8 个 k_tile 为例):
+```
+k_tile   pipe_read  pipe_write   动作
+  -        -          -         prologue: load tile0→s0, tile1→s1
+  0        0          2         wait, load tile2→s2, compute s0
+  1        1          0         wait, load tile3→s0, compute s1
+  2        2          1         wait, load tile4→s1, compute s2
+  3        0          2         wait, load tile5→s2, compute s0
+  4        1          0         wait, load tile6→s0, compute s1
+  5        2          1         wait, load tile7→s1, compute s2
+  6        0          2         wait, no more load, compute s0
+  7        1          0         wait, no more load, compute s1
+                                drain: wait_group(0), sync
+```
+
+#### 核心概念 5: SMEM 布局从 2D 到 3D
+
+V4 的 SMEM 布局:
+```python
+tile_to_shape(layout_atom, (bM, bK), (0, 1))        # 2D
+# 物理空间: 128 * 32 * 2B = 8 KB (per matrix)
+```
+
+V5 的 SMEM 布局:
+```python
+tile_to_shape(layout_atom, (bM, bK, num_stages), (0, 1, 2))  # 3D
+# 物理空间: 128 * 32 * 3 * 2B = 24 KB (per matrix)
+# 总 SMEM: 24 KB * 2 (A+B) = 48 KB
+```
+
+第三个维度 `num_stages` 就是流水线 stage 数。三份 buffer 在 SMEM 中连续排列。
+`tile_to_shape` 的第三个参数 `(0, 1, 2)` 指定了 tiling 顺序。
+
+#### 核心概念 6: make_fragment 只取 1 个 stage
+
+```python
+# V4: tCsA 是 3D, make_fragment 直接用
+tCrA = tiled_mma.make_fragment_A(tCsA)
+
+# V5: tCsA 是 4D (多了 PIPE), 需要取 1 个 stage
+tCrA = tiled_mma.make_fragment_A(tCsA[None, None, None, 0])
+```
+
+寄存器空间宝贵, 不需要为每个 stage 分配。只需 1 份寄存器 fragment,
+每次从当前 read stage 加载数据覆盖即可。
+
+#### V5 对 `if` 条件的理解
+
+```python
+if k_tile + self.num_stages - 1 < k_tile_count:
+    cute.copy(...)  # 发起 cp.async
+```
+
+这个条件是编译期可知的 (k_tile 来自 range, num_stages 和 k_tile_count 都是编译期常量)。
+它确保不会访问越界的 GMEM 地址。当 k_tile 靠近末尾时, 没有更多 tile 可加载, 就跳过。
+但 `commit_group` 始终执行 (空组立即完成, 不影响正确性)。
+
+#### 约束变化
+
+V5 新增约束: `K >= 64` (至少 2 个 k-tile)。因为 prologue 需要填充 2 个 stage,
+如果 k_tile_count < 2, prologue 会访问越界地址。
+
+#### 思考题
+
+1. 如果把 `num_stages` 改为 4, 需要改哪些地方？(`wait_group(2)`, prologue 预取 3 个)
+2. 如果 K = 32 (只有 1 个 k-tile), V5 会崩溃吗？为什么？
+3. 为什么 `smem_pipe_write = smem_pipe_read` 而不是 `smem_pipe_write + 1`?
+4. 如果去掉 drain 段的 `wait_group(0)`, 会有什么问题？
+5. V5 的 SMEM 用量是 V4 的 3 倍, 这会限制什么？(提示: occupancy)
 
 ---
 
