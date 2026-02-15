@@ -1,26 +1,3 @@
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//43b1aff0-543b-4075-a753-9a5c170c7bc8/markdown_0/imgs/img_in_image_box_531_97_693_250.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-02-13T07%3A03%3A50Z%2F-1%2F%2F675e35ea6d40d22cfb9341c4f2c99c7bdcef823daf9bfba747155f162d1202c4" alt="Image" width="13%" /></div>
-
-
-USENIX
-
-THE ADVANCED COMPUTING
-
-SYSTEMS ASSOCIATION
-
-# NEUTRINO: Fine-grained GPU Kernel Profiling via Programmable Probing
-
-Songlin Huang and Chenshu Wu, The University of Hong Kong
-
-https://www.usenix.org/conference/osdi25/presentation/huang-songlin
-
-This paper is included in the Proceedings of the 19th USENIX Symposium on Operating Systems Design and Implementation.
-
-July 7–9, 2025 • Boston, MA, USA
-
-ISBN 978-1-939133-47-2
-
-Open access to the Proceedings of the 19th USENIX Symposium on Operating Systems Design and Implementation is sponsored by
-
 # NEUTRINO: Fine-grained GPU Kernel Profiling via Programmable Probing
 
 Songlin Huang
@@ -51,21 +28,19 @@ With the emergence of artificial intelligence under the scaling laws [41] in dat
 
 However, profiling real GPU workloads at a fine granularity has been well-recognized as a significant challenge from previous attempts [5, 7, 23, 55, 58, 93]: ① The proprietary and heterogeneous hardware, coupled with the huge system scales (e.g., 10,000+ cores), limits the capability to probe fine-grained information. ② GPU kernels are treated as atomic to the host OS, which largely prevents profiling GPU kernels through the mature OS profiling techniques [24]. ③ Many profilers [12, 15, 18, 50, 74] rely on concurrency mechanisms like timer interrupts and locks, which are either unsupported or inefficient on GPUs due to the parallelism-oriented architecture. These challenges are further amplified by the rapid development of GPU systems with many new features introduced over the past few decades, such as matrix core [1, 73] in execution model and asynchronous copy [2] for memory access, which continuously introduce new runtime behaviors, performance issues, and profiling needs.
 
-These unique challenges make existing GPU profilers ei-
-
-other kernel-exclusive [87], only capturing coarse-grained metrics like FLOP/s, or hardware-dependent [5,7,55,58], relying on physical hardware features such as Performance Monitor (PM) counters, as shown in Tab. 1. Additionally, these hardware profilers are sampling-based: They use hardware counter readings at certain intervals to capture statistics such as memory throughput, and cannot support more informative profiles like the page reference map [22] for capturing the spatial and temporal patterns of memory access. There are also explorations on GPU instrumentation [14,77,80,82], such as NvBit [93] that manipulates proprietary machine code or HIPAnalyser [21] that instruments compilers [44]. Yet these efforts still only focus on statistics such as memory access divergence among threads or reusable distance. To the best of our knowledge, there exist no tools for a fine-grained and general-purpose programmable interface of GPU profiling, just like eBPF [24] for Linux Kernel tracing.
+These unique challenges make existing GPU profilers either kernel-exclusive [87], only capturing coarse-grained metrics like FLOP/s, or hardware-dependent [5,7,55,58], relying on physical hardware features such as Performance Monitor (PM) counters, as shown in Tab. 1. Additionally, these hardware profilers are sampling-based: They use hardware counter readings at certain intervals to capture statistics such as memory throughput, and cannot support more informative profiles like the page reference map [22] for capturing the spatial and temporal patterns of memory access. There are also explorations on GPU instrumentation [14,77,80,82], such as NvBit [93] that manipulates proprietary machine code or HIPAnalyser [21] that instruments compilers [44]. Yet these efforts still only focus on statistics such as memory access divergence among threads or reusable distance. To the best of our knowledge, there exist no tools for a fine-grained and general-purpose programmable interface of GPU profiling, just like eBPF [24] for Linux Kernel tracing.
 
 To bridge this gap, we present NEUTRINO, a GPU assembly probing tool for fine-grained, versatile, and programmable GPU kernel runtime profiling. Inspired by eBPF [24], NEUTRINO's design aims to attach small snippets (probes) to GPU programs to expose runtime details of program executions. Specifically, NEUTRINO extracts, instruments, and reassemblies GPU assemblies [4,30,60], rather than machine code [57] or compilers [44,45], allowing fine-granularity, versatility, and programmability in one framework:
 
 ■ Fine-granularity: NEUTRINO directly works on assemblies, the lowest software level, to offer the finest granularity at the instruction level that can be effectively mapped to particular hardware units such as tensor cores and memory I/Os.
 
-☑ Versatility: NEUTRINO supports GPU kernel profiling from both perspectives of value, i.e., capturing runtime values such as memory addresses and of time, i.e., recording event timestamps or even intra-kernel micro-benchmarking by differencing timestamps. By covering these two dimensions, NEUTRINO supports versatile profiling tasks from warp/block scheduling to memory access patterns.
+■ Versatility: NEUTRINO supports GPU kernel profiling from both perspectives of value, i.e., capturing runtime values such as memory addresses and of time, i.e., recording event timestamps or even intra-kernel micro-benchmarking by differencing timestamps. By covering these two dimensions, NEUTRINO supports versatile profiling tasks from warp/block scheduling to memory access patterns.
 
-☑ Programmability: NEUTRINO extends the programmability of previous GPU instrumentation frameworks [14,21,77,80,82,93] to cooperative probes by leveraging registers as the temporal storage between probes. By doing so, NEUTRINO enables more complicated and flexible profiling tasks by cooperating probes at different tracepoints and time.
+■ Programmability: NEUTRINO extends the programmability of previous GPU instrumentation frameworks [14,21,77,80,82,93] to cooperative probes by leveraging registers as the temporal storage between probes. By doing so, NEUTRINO enables more complicated and flexible profiling tasks by cooperating probes at different tracepoints and time.
 
 NEUTRINO excels with its distinct probe design ( $ §3 $) of three key components, namely snippet, tracepoint, and structured map, corresponding to the probe's target functionality, injection point, and output format, respectively. At runtime, NEUTRINO probes will be injected into tracepoints of the original program, and snippets use logically independent registers to place temporal results. This design, together with the GPU SIMT model, ensures the probes are virtual to the original program. Moreover, with eBPF-like structured maps, NEUTRINO probes can flexibly store metrics to one or more buffers via race-free saving without costly metadata.
 
-We fully implement ( $ §4 $) NEUTRINO for NVIDIA GPUs with the CUDA driver and AMD GPUs with the ROCm driver on Linux, consisting of three modules: the DSL compiler, the hook driver, and the probe engine. The DSL compiler compiles probes written in platform-independent Python Tracing DSL into raw low-level assembly probes wrapped in TOML [68]. The hook driver emulates symbolic links to the driver (shared library) to provide runtime support, including capturing GPU calls from the user, allocating probe maps, and saving results to the storage. The core probe engine validates, instruments, and reassembles the probed assembly code from wrapped low-level probes. Finally, NEUTRINO is encapsulated into an easy-to-use CLI similar to bpfrace [13] that can be run by neutrino -p <probe> <user/program>.
+We fully implement ( $ §4 $) NEUTRINO for NVIDIA GPUs with the CUDA driver and AMD GPUs with the ROCm driver on Linux, consisting of three modules: the DSL compiler, the hook driver, and the probe engine. The DSL compiler compiles probes written in platform-independent Python Tracing DSL into raw low-level assembly probes wrapped in TOML [68]. The hook driver emulates symbolic links to the driver (shared library) to provide runtime support, including capturing GPU calls from the user, allocating probe maps, and saving results to the storage. The core probe engine validates, instruments, and reassembles the probed assembly code from wrapped low-level probes. Finally, NEUTRINO is encapsulated into an easy-to-use CLI similar to bpfrace [13] that can be run by `neutrino -p <probe> <user/program>`.
 
 To better visualize the traces captured by NEUTRINO, we introduce a novel plot named Densified Memory Access Timeline (DMAT, §5), which improves the previous page reference map (strings) [11,22] with physical time information and memory access density from parallelism. As illustrated in Fig. 1, DMAT expands new dimensions of observability compared with hardware-dependent profilers (Fig. 1B) and kernel-exclusive software profilers (Fig. 1C), enabling more comprehensive and intuitive GPU runtime analysis. For example, by comparing their DMAT profiles (Fig. 11), we can visually and quantitatively confirm that FlashAttn-v1 [20] improves memory efficiency and that FlashAttn-v2 [19] benefits from better pipelining.
 
@@ -1024,6 +999,7 @@ Page 18
 
 
 # Neutrino Generated Code for Reading Trace
+```py
 import struct
 from typing import NamedTuple, List, Tuple
 from neutrino import TraceHeader, TraceSection
@@ -1078,11 +1054,11 @@ for cur in records:
         cu_timelines[cur[0].cuid].append(cur[0])
         work_times[cur[0].cuid] += cur[0].elapsed
     print(np.array(sched_times).mean(), np.array(work_times).mean())
-
+```
 ### F Persistent Kernel for torch.zeros
 
 Following code is generated by GPT4o with prompt: "Write a Persistent Kernel to initialize a torch tensor to 0":
-
+```py
 import torch
 import triton
 import triton.language as tl
@@ -1113,7 +1089,7 @@ def zero_persistent(x: torch.Tensor):
                         x, numel, BLOCK_SIZE, NUM_SMS)
     t=torch.empty((4096, 4096), torch.float16, device="cuda")
     zero_persistent(t)
-
+```
 ### G Global Timer Aligned DMAT
 
 NEUTRINO DMAT can also be synchronized to the GPU-local timer, i.e., different compute units share the same synchronized timer, rather than CU-local cycle timer. DMAT of the same configuration as Fig. 1 under global synchronization becomes Fig. 15. Under global synchronization, DMAT becomes terraced-like and each "step" represents a launch wave of virtual blocks, 32x128 in this case, to physical compute units (108 SM on A100). We recommend zooming in on each "step", for insightful analysis.

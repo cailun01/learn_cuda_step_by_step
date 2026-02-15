@@ -1176,3 +1176,298 @@ swizzle_bits = log2(major_mode_size * dtype.width // copy_bits)
 3. **布局优先**：通过精心设计的 Layout 消除性能瓶颈
 
 掌握这个例子后，你将能够理解 CUTLASS/CuTe 的设计理念，并编写出接近 cuBLAS 性能的自定义 GEMM 核函数！
+
+# step by step
+这是一个非常好的学习思路！将 `tensorop_gemm.py` 拆解成渐进式的步骤，就像那篇 blog 从 naive kernel 逐步优化到接近 cuBLAS 一样，是学习 CuTe DSL 最有效的方式。下面是我的拆解方案。
+
+---
+
+## 整体思路
+
+`tensorop_gemm.py` 同时使用了**至少 10 种**优化技术，这正是它难以理解的原因。我建议将其拆解为 **8 个版本**，每个版本只引入 1-2 个新概念。
+
+---
+
+## Phase 0：先学会走路 —— SIMT GEMM
+
+**目标**：用 CuTe DSL 写一个最简单的 FP32 GEMM（不用 Tensor Core）
+
+这一步的目的不是追求性能，而是**熟悉 CuTe DSL 的基本概念**：
+
+- `cute.jit` / `cute.kernel` 装饰器
+- `cute.Tensor`、`from_dlpack` 创建张量
+- `cute.local_tile` 进行 CTA 级切分
+- `cute.make_layout` 创建布局
+- 共享内存分配 `SmemAllocator`
+- `cute.arch.sync_threads()` 同步
+- `mark_layout_dynamic` / `mark_compact_shape_dynamic` 动态形状
+
+你的笔记里已经提到了 `sgemm.py`，它就是一个很好的起点。**建议先把 `sgemm.py` 彻底看懂**，然后再往下走。
+
+---
+
+## Phase 1：最简 Tensor Core GEMM（Version 1）
+
+**唯一目标**：用 CuTe DSL 调通 Tensor Core MMA，**让 Tensor Core 跑起来**，验证结果正确
+
+### 保留的（最小必要集）
+
+- `MmaF16BF16Op` + `make_tiled_mma`：这是 Tensor Core 的入口
+- `partition_A/B/C`、`make_fragment_A/B/C`：MMA 要求的数据分区
+- CTA tiling (`local_tile`)：每个 block 处理一个 tile
+- 共享内存缓存：MMA 必须从 SMEM 读取 A/B
+
+### 去掉的（全部）
+
+| 去掉 | 替代方案 |
+|------|---------|
+| Swizzle SMEM 布局 | **最简单的行主序/列主序 layout，不 padding、不 swizzle** |
+| ldmatrix | 用 `autovec_copy` 或普通 copy 从 SMEM 加载到寄存器 |
+| cp.async 异步拷贝 | 用同步拷贝 GMEM→SMEM |
+| 多阶段流水线 | 单阶段：加载→同步→计算→同步→加载下一个 |
+| 寄存器流水线 | 不做预取 |
+| 谓词系统 | **假设 M、N、K 都能被 tile 尺寸整除** |
+| residual_k 处理 | 同上 |
+| Epilogue 经过 SMEM | **直接从寄存器写回 GMEM**（哪怕不合并也没关系） |
+| Rasterization | 最简单的 grid 映射 |
+| `align(16)` | 不做对齐声明 |
+
+### V1 的 mainloop 伪代码
+
+```
+for k_tile in range(K // bK):
+    # 1. 同步加载 GMEM → SMEM
+    每个线程搬运若干元素到 sA, sB
+    sync_threads()
+    
+    # 2. 从 SMEM 加载到寄存器，执行 MMA
+    for k_block in range(bK // mmaK):
+        autovec_copy(sA 的对应片段 → 寄存器 rA)
+        autovec_copy(sB 的对应片段 → 寄存器 rB)
+        cute.gemm(tiled_mma, rC, rA, rB, rC)
+    
+    sync_threads()
+
+# 3. 直接写回 GMEM
+将 rC 转成 FP16，直接写到 gC
+```
+
+这样 V1 的代码量大概只有 `tensorop_gemm.py` 的 **1/3**，而且**没有任何性能优化的噪音**，你可以专注理解：
+
+1. **Tensor Core 的数据需求**：MMA 指令需要什么形状的输入？
+2. **CuTe 的分区机制**：`thr_mma.partition_A(sA)` 到底做了什么？每个线程"拥有"哪些数据？
+3. **Fragment 的概念**：`make_fragment_A` 创建的寄存器张量和 SMEM 的关系是什么？
+
+性能会很差（可能只有最终版的 20-30%），但**能跑、结果正确**就是胜利。后续每一步优化都会让你看到明确的性能提升，这比一次看懂所有优化有意义得多。
+
+---
+
+## Phase 2：加入 Swizzle SMEM 布局（Version 2）
+
+**在 Version 1 基础上，替换 SMEM 布局**
+
+- 引入 `make_swizzle`、`make_composed_layout`
+- 引入 Layout Atom 概念（`8×64` 或 `64×8`）
+- 引入 `tile_to_shape` 将原子布局铺展到整个 tile
+
+**你将学到**：
+- 为什么 Tensor Core 需要 swizzle（bank conflict 比 SIMT 更严重）
+- `Swizzle(B, M, S)` 三个参数的含义
+- 如何验证：用 NCU profiler 对比 Version 1 和 Version 2 的 bank conflict 数量
+
+---
+
+## Phase 3：加入 ldmatrix 指令（Version 3）
+
+**替换 SMEM → Register 的拷贝方式**
+
+- 引入 `LdMatrix8x8x16bOp` 作为 copy atom
+- 引入 `make_tiled_copy_A/B`：将 copy atom 与 tiled_mma 对齐
+- 引入 `retile`：将 MMA 的寄存器视图重新组织为 copy 的视图
+
+**你将学到**：
+- 为什么需要 `ldmatrix`：它一次加载整个 warp 需要的矩阵片段
+- `make_tiled_copy_A` 和 `make_tiled_copy_B` 如何匹配 MMA 的线程布局
+- `retile` 的作用：同一份寄存器数据，MMA 和 copy 看到的"形状"不同
+
+这是 `tensorop_gemm.py` 中**最难理解的部分之一**，单独拆出来很有必要。
+
+---
+
+## Phase 4：加入异步拷贝 cp.async（Version 4）
+
+**替换同步 GMEM→SMEM 拷贝为异步拷贝，但仍是单阶段**
+
+- 引入 `CopyG2SOp`（`cp.async` 指令）
+- 引入 `make_tiled_copy_tv`：为 GMEM→SMEM 创建 tiled copy
+- 引入 `cp_async_commit_group` 和 `cp_async_wait_group`
+
+**你将学到**：
+- `cp.async` 的本质：数据从 GMEM 直接搬到 SMEM，不经过寄存器
+- thread layout 和 value layout 如何根据 major mode 选择
+- 为什么 `num_bits_per_copy=128` 很重要（128-bit 对齐）
+
+---
+
+## Phase 5：多阶段流水线（Version 5）
+
+**将单阶段扩展为 3 阶段流水线**
+
+- SMEM 分配变为 `(bM, bK, num_stages)` 三维
+- 引入 Prologue：进入主循环前预取 2 个 stage
+- 引入 `smem_pipe_read` / `smem_pipe_write` 循环缓冲
+
+**你将学到**：
+- 为什么 3 阶段比 2 阶段（双缓冲）更好：允许**同时生产和消费**
+- `cp_async_wait_group(num_smem_stages - 2)` 的精确含义
+- Prologue 的结构：第一个 stage 特殊处理，后续 stage 通用处理
+
+这一步对应 blog 中 "double buffering" 的概念，但更进一步。
+
+---
+
+## Phase 6：寄存器流水线（Version 6）
+
+**在 SMEM 流水线基础上，再加寄存器级流水线**
+
+- 主循环变为：加载 `k_block+1` → 计算 `k_block` → 更新 SMEM 管道
+- 指令交错：copy A → gemm → copy B
+
+**你将学到**：
+- 为什么需要两层流水线：SMEM 流水线隐藏 GMEM 延迟，寄存器流水线隐藏 SMEM 延迟
+- 指令交错的原理：让不同执行单元（内存单元、Tensor Core）同时忙碌
+- 到这一步，你的 mainloop 应该和 `tensorop_gemm.py` 的主循环基本一致了
+
+---
+
+## Phase 7：边界处理与谓词系统（Version 7）
+
+**支持任意矩阵尺寸**
+
+- 引入 `make_identity_tensor` 创建坐标张量
+- 引入谓词张量 `tApA`、`tBpB`
+- 引入 `residual_k` 技巧：让第一个 tile 处理残差
+- `pred=` 参数在 `cute.copy` 中的使用
+
+**你将学到**：
+- 为什么用"外积式谓词"：M/N 存谓词张量，K 用 if/else
+- `residual_k` 的妙处：避免在 mainloop 中做分支判断
+- Identity tensor 的作用：将线程的"工作坐标"映射回原始矩阵坐标
+
+---
+
+## Phase 8：Epilogue 优化 + Rasterization（Version 8 = 完整版）
+
+**最终添加两个性能优化**
+
+1. **Epilogue 经过 SMEM**：RMEM → SMEM → RMEM（重排） → GMEM
+   - SMEM 复用（`sC` 与 `sA/sB` 共享内存空间）
+   - 为什么需要中转：MMA 的寄存器布局不适合直接合并写回 GMEM
+
+2. **Threadblock Rasterization**：
+   - `raster_tile` 函数重映射 blockIdx
+   - `raster_factor` 的选择逻辑
+   - 提高 L2 cache 对 A 矩阵的命中率
+
+**到这里，你就还原出了完整的 `tensorop_gemm.py`。**
+
+---
+
+## 总结：8 步学习路线图
+
+| 版本 | 新增概念 | 对应 blog 阶段 |
+|------|---------|---------------|
+| Phase 0 | CuTe DSL 基础（SIMT） | Kernel 1-3 |
+| **V1** | Tensor Core MMA | — |
+| **V2** | Swizzle SMEM 布局 | — |
+| **V3** | ldmatrix (SMEM→Reg) | Kernel 6 (向量化) |
+| **V4** | cp.async (GMEM→SMEM) | — |
+| **V5** | 3 阶段 SMEM 流水线 | Kernel 11 (double buffering) |
+| **V6** | 寄存器流水线 + 指令交错 | Kernel 10 (warptiling) |
+| **V7** | 谓词 + 边界处理 | — |
+| **V8** | Epilogue + Rasterization | 完整版 |
+
+---
+
+## 实践建议
+
+1. **每一步都要能运行和验证正确性**：用小矩阵（如 128x128）对比 PyTorch 的 `torch.matmul` 结果
+2. **每一步都用 NCU profiler 对比**：观察 bank conflict、内存吞吐量、占用率的变化
+3. **Phase 0 不要跳过**：即使你已经懂 CUDA，CuTe DSL 的编程模型（声明式布局 + 自动分区）与原生 CUDA 差异很大，需要建立直觉
+4. **V1 → V3 是核心难点**：Tensor Core 的线程-数据映射和 ldmatrix 的 retile 是最反直觉的部分，建议在这几步花最多时间
+
+---
+
+# V1 实现笔记：tensorop_gemm_v1.py
+
+## V1 与原版的对比
+
+| 特性 | tensorop_gemm.py (原版) | tensorop_gemm_v1.py (V1) |
+|------|------------------------|--------------------------|
+| SMEM 布局 | Swizzle + Layout Atom | 最简 column-major, 无 swizzle |
+| GMEM→SMEM | cp.async (CopyG2SOp) | 同步 CopyUniversalOp |
+| SMEM→Reg | ldmatrix (LdMatrix8x8x16bOp) | autovec_copy |
+| 流水线 | 3-stage SMEM + Register pipeline | 单 stage, 无流水线 |
+| 边界处理 | 谓词系统 + residual_k | 无 (要求矩阵对齐) |
+| Epilogue | RMEM→SMEM→RMEM→GMEM | 直接 RMEM→GMEM |
+| Grid 优化 | Threadblock rasterization | 简单 ceil_div |
+| Batch 维度 | 支持 (L 维度) | 不支持 (2D 矩阵) |
+| 矩阵布局 | 可配置 (row/col major) | 固定 (A=M-major, B=N-major, C=N-major) |
+| 代码行数 | ~1000 行 | ~300 行 |
+
+## V1 的 Kernel 执行流程
+
+```
+for k_tile in range(K // bK):        # K 方向遍历
+    ┌─────────────────────────────┐
+    │  GMEM → SMEM (同步拷贝)     │   CopyUniversalOp, 128-bit
+    │  sync_threads()             │   所有线程等待 SMEM 写完
+    ├─────────────────────────────┤
+    │  for k_block in range(2):   │   bK=32, mmaK=16, 所以 2 块
+    │    SMEM → Register          │   autovec_copy
+    │    MMA (cute.gemm)          │   Tensor Core m16n8k16
+    ├─────────────────────────────┤
+    │  sync_threads()             │   等待 MMA 完成
+    └─────────────────────────────┘
+
+Epilogue:
+    FP32 → FP16 类型转换
+    Register → GMEM (CopyUniversalOp, 逐元素)
+```
+
+## V1 中保留的核心 API
+
+```python
+# 1. MMA 原子操作
+op = cute.nvgpu.warp.MmaF16BF16Op(ab_dtype, acc_dtype, (16, 8, 16))
+
+# 2. Tiled MMA: 将 MMA atom 铺排到整个 tile
+tiled_mma = cute.make_tiled_mma(op, atom_layout, permutation_mnk=...)
+
+# 3. MMA 分区: 每个线程负责哪些数据
+thr_mma = tiled_mma.get_slice(tidx)
+tCsA = thr_mma.partition_A(sA)    # SMEM → MMA 视图
+tCsB = thr_mma.partition_B(sB)
+tCgC = thr_mma.partition_C(gC)    # GMEM → MMA 视图
+
+# 4. 寄存器片段: 与 SMEM 分区形状匹配的寄存器空间
+tCrA = tiled_mma.make_fragment_A(tCsA)
+tCrB = tiled_mma.make_fragment_B(tCsB)
+tCrC = tiled_mma.make_fragment_C(tCgC)
+
+# 5. 执行 MMA
+cute.gemm(tiled_mma, tCrC, tCrA[..., k], tCrB[..., k], tCrC)
+```
+
+## V1 学完后你应该能回答的问题
+
+1. `partition_A(sA)` 返回的 `tCsA` 的 shape `(MMA, MMA_M, MMA_K)` 各维度的含义是什么？
+2. 为什么 `num_k_block = 2`？它和 `bK=32`、`permutation_mnk K=16` 的关系是什么？
+3. `make_fragment_A` 和 `make_fragment_C` 的区别是什么？（提示：数据类型）
+4. 如果把 `atom_layout_mnk` 从 `(2,2,1)` 改成 `(4,1,1)`, 会发生什么？
+
+## 运行方式
+
+```bash
+python tensorop_gemm_v1.py --M 256 --N 256 --K 256
+```
