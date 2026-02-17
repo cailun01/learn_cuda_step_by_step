@@ -2437,3 +2437,41 @@ V7 的 kernel 结构已经非常接近原版。剩余差异：
 4. **V1 → V3 是核心难点**：Tensor Core 的线程-数据映射和 ldmatrix 的 retile 是最反直觉的部分，建议在这几步花最多时间
 
 ---
+
+
+# 问题
+## from_dlpack的assumed_align参数
+```py
+from_dlpack(a_torch, assumed_align=16)
+```
+
+## value layout 的设置原则
+```py
+    shape_dim_0 = self.bM // copy_elems  # 128 // 8 = 16
+    thread_layout_A = cute.make_layout(
+        (shape_dim_0, self.num_threads // shape_dim_0),   # (16, 8)
+        stride=(1, shape_dim_0),                          # M-major
+    )
+    value_layout_A = cute.make_layout((copy_elems, 1))    # (8, 1)
+    tiled_copy_A = cute.make_tiled_copy_tv(
+        atom_copy, thread_layout_A, value_layout_A
+    )
+```
+
+## permutation的功能和设置原则
+```py
+        op = cute.nvgpu.warp.MmaF16BF16Op(
+            self.ab_dtype, self.acc_dtype, self.mma_inst_shape
+        )
+
+        atom_M, atom_N, atom_K = self.atom_layout_mnk
+        permutation_mnk = (
+            atom_M * self.mma_inst_shape[0],          # 2 * 16 = 32
+            atom_N * self.mma_inst_shape[1] * 2,      # 2 * 8 * 2 = 32
+            atom_K * self.mma_inst_shape[2],           # 1 * 16 = 16
+        )
+        tC = cute.make_layout(self.atom_layout_mnk)
+        tiled_mma = cute.make_tiled_mma(
+            op, tC, permutation_mnk=permutation_mnk
+        )
+```

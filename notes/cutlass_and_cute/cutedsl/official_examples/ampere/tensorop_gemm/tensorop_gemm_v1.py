@@ -261,6 +261,7 @@ class TensorOpGemmV1:
         # 分区后的形状:
         #   tAgA: (CPY, CPY_M, CPY_K, k)  —— CPY 是每个 atom 的元素数
         #   tAsA: (CPY, CPY_M, CPY_K)     —— 无 k 维度 (单 stage)
+        # partition_S / partition_S return a cutlass.cute.typing.Tensor
         # =================================================================
         thr_copy_A = tiled_copy_A.get_slice(tidx)
         thr_copy_B = tiled_copy_B.get_slice(tidx)
