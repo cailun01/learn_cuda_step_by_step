@@ -50,7 +50,7 @@ We present an optimization framework (Figure 1) featuring two key innovations. I
 
 Table 1 summarizes the key notation used in Grouped GEMM with specialized quantization schemes. Following (DeepSeek-AI, 2025), we employ 1x128 tiled scaling for A and 128x128 blocked scaling for B.
 
-In the context of mixture-of-experts (MoE) architectures for LLMs, the dimension  $ M_{g} $ denotes the dynamically routed sequence length assigned to expert group g. The static parameters K (hidden dimension) and N (output dimension) remain constant across all groups.
+In the context of mixture-of-experts (MoE) architectures for LLMs, the dimension  $ M_{g} $ denotes the dynamically routed sequence length assigned to expert group $g$. The static parameters $K$ (hidden dimension) and $N$ (output dimension) remain constant across all groups.
 
 The CUDA kernel configurations  $ block_{M} $,  $ block_{N} $, and  $ block_{K} $ represent fixed tiling sizes for computational optimization.
 
@@ -64,15 +64,15 @@ The methodology comprises three stages:
 
 Descriptor Pool Predefinition: During kernel initialization, we construct a descriptor pool (see static configuration of Figure 1) derived from the block dimension  $ block_{M} $:
 
- $$ \mathcal{D}_{p o o l}=\left\{\left[2^{i},b l o c k_{N}\right]\mid i\in\mathbb{N},0\leq i\leq\lfloor\log_{2}(b l o c k_{M})\rfloor\right\}_{(1)} $$ 
+ $$ \mathcal{D}_{p o o l}=\left\{\left[2^{i},b l o c k_{N}\right]\mid i\in\mathbb{N},0\leq i\leq\lfloor\log_{2}(b l o c k_{M})\rfloor\right\}  {(1)} $$ 
 
 Runtime Selection: At runtime, for each group g with residual rows  $ res^{g} = M^{g} \mod block_{M} $, we determine the optimal descriptor:
 
- $$ \mathcal{D}_{o p t}^{g}=[2^{\lfloor\operatorname{l o g}_{2}(r e s^{g})\rfloor},b l o c k_{N}] $$ 
+ $$ \mathcal{D}_{o p t}^{g}=[2^{\lfloor\operatorname{l o g}_{2}(r e s^{g})\rfloor},b l o c k_{N}] (2)$$ 
 
 Two-Phase Load-Store: The mechanism employs two coordinated TMA operations: (a) Shared memory rows  $ [0, 2^{\lfloor \log_2(res^g) \rfloor} - 1] $ to global memory rows  $ [M^g - res^g, M^g - res^g + 2^{\lfloor \log_2(res^g) \rfloor} - 1] $, and (b) Shared memory rows  $ [res^g - 2^{\lfloor \log_2(res^g) \rfloor}, res^g - 1] $ to global memory rows  $ [Mg - 2^{\lfloor \log_2(res^g) \rfloor}, Mg - 1] $
 
-This design implements a safe overlapping write strategy by intentionally writing only a small portion of identical data in the overlapping memory regions, ensuring that: (1) preservation of all valid results, (2) strict boundary compliance, (3) logarithmic descriptor scalability ( $ |\log_2(block_M)| $) TMAs for  $ block_M $ residuals), and (4) two TMA operations per residual block regardless of its size. See Appendix B for details.
+This design implements a safe overlapping write strategy by intentionally writing only a small portion of identical data in the overlapping memory regions, ensuring that: (1) preservation of all valid results, (2) strict boundary compliance, (3) logarithmic descriptor scalability ( $ \lfloor \log_2(block_M) \rfloor $) TMAs for  $ block_M $ residuals), and (4) two TMA operations per residual block regardless of its size. See Appendix B for details.
 
 ### 2.3. TMA-Alignment-Aware Memory Management
 
@@ -80,17 +80,15 @@ Section 2.2 demonstrates that the second TMA load operation starts at row  $ res
 
 The per-row offset of  $ 4[K/128] $ bytes in global memory for  $ S_A^g $ may cause misalignment issues. We address this misalignment through boundary-aligned prefetching, where the starting address is adjusted to meet 16-byte alignment requirements. The number of prefetched rows from previous data  $ row_{prev}^g $ is determined by:
 
- $$ \min\left\{\left[A d d r_{S A}^{g}-4r o w_{\mathrm{p r e v}}^{g}\left\lceil\frac{K}{128}\right\rceil\right]\bmod16=0\right\} $$ 
+ $$ \min\left\{\left[Addr_{S A}^{g}-4row_{\mathrm{p r e v}}^{g}\left\lceil\frac{K}{128}\right\rceil\right]\bmod16=0\right\} $$ 
 
-where  $ Addr_{SA}^{g} $ denotes the base address of vector group  $ S_{A}^{g} $ and the coefficient 4 reflects float datatype storage. Subsequent rows  $ row_{next}^{g} = 16 + block_{M} - row_{prev}^{g} $ complete the prefetching window, with TMA descriptors configured
+where  $ Addr_{SA}^{g} $ denotes the base address of vector group  $ S_{A}^{g} $ and the coefficient 4 reflects float datatype storage. Subsequent rows  $ row_{next}^{g} = 16 + block_{M} - row_{prev}^{g} $ complete the prefetching window, with TMA descriptors configured for $ [16 + block_{M}, [K/128]] $ dimensions. Only the central  $ block_{M} $ rows (valid green block in Figure 1) participate in computation.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//16d88880-f722-4abd-8f48-98a041b1e22c/markdown_2/imgs/img_in_image_box_118_146_1069_505.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-02-13T02%3A11%3A46Z%2F-1%2F%2Ff8cbf0a19c91d7c298137f50a8ac6b9a844a2f408d15bdf05bd012b245bbd33f" alt="Image" width="77%" /></div>
 
 
-<div style="text-align: center;">Figure 1. The framework of TMA-Adaptive FP8 Grouped GEMM. The left panel shows the static configuration featuring our proposed TMA pool for C and block size constraint for N. The right panel illustrates the runtime computation within a warp group. Key innovations are highlighted: (1) global memory prefetch for scaled blocks of matrix A (green), and (2) Dynamic Descriptor Selection with Two-Phase Load-Store for residual elements in matrix C (yellow).</div>
+<div style="text-align: center;">Figure 1. The framework of TMA-Adaptive FP8 Grouped GEMM. The left panel shows the static configuration featuring our proposed TMA pool for C and block size constraint for N. The right panel illustrates the runtime computation within a warp group. Key innovations are highlighted: (1) global memory prefetch for scaled blocks of matrix A (green), and (2) Dynamic Descriptor Selection with Two-Phase Load-Store for residual elements in matrix C (yellow).</div>  
 
-
-for  $ [16 + block_{M}, [K/128]] $ dimensions. Only the central  $ block_{M} $ rows (valid green block in Figure 1) participate in computation.
 
 ## 3. Experiment
 
@@ -101,6 +99,12 @@ The experimental evaluation was performed on an NVIDIA H800 GPU accelerated comp
 The parameter space was designed to reflect practical configurations in modern large language model architectures, with tensor dimensions spanning  $ N, K \in \{3072, 4096, 5120, 6144, 7168, 8192\} $, group counts in  $ \{4, 8, 16, 32\} $, and sequence lengths after top-k routing  $ M \in \{8192, 16384, 32768, 65536\} $ with each group dimension  $ M^g $ being randomly generated (see Appendix C.1).
 
 We implemented the padding operation for matrices A and  $ S_{A} $ using a custom high-performance kernel written in Triton. This kernel achieves approximately 2000 GB/s DRAM bandwidth (2173 GB/s maximum), ensuring the validity of our comparative results against the baseline.
+
+
+<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//16d88880-f722-4abd-8f48-98a041b1e22c/markdown_3/imgs/img_in_chart_box_113_140_570_439.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-02-13T02%3A11%3A46Z%2F-1%2F%2Fd5d395a0717bcff18331f1790b34f93235d88d5477842832afdb41b24543065e" alt="Image" width="37%" /></div>
+
+
+<div style="text-align: center;">Figure 2. Performance comparison between optimized and baseline implementations showing (a) computational acceleration ratios and (b) relative memory savings across varying M, N, K and group counts.</div>
 
 ### 3.2. Performance Analysis
 
@@ -114,15 +118,7 @@ Numerical equivalence was verified through comparison of these test cases after 
 
 ## 4. Conclusion
 
-This paper presents TMA-Adaptive FP8 Grouped GEMM, a hardware-aligned solution that eliminates the requirement
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//16d88880-f722-4abd-8f48-98a041b1e22c/markdown_3/imgs/img_in_chart_box_113_140_570_439.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-02-13T02%3A11%3A46Z%2F-1%2F%2Fd5d395a0717bcff18331f1790b34f93235d88d5477842832afdb41b24543065e" alt="Image" width="37%" /></div>
-
-
-<div style="text-align: center;">Figure 2. Performance comparison between optimized and baseline implementations showing (a) computational acceleration ratios and (b) relative memory savings across varying M, N, K and group counts.</div>
-
-
-for padding groups to fixed alignment multiples (e.g., 128 elements) in low-precision Grouped GEMM.
+This paper presents TMA-Adaptive FP8 Grouped GEMM, a hardware-aligned solution that eliminates the requirement for padding groups to fixed alignment multiples (e.g., 128 elements) in low-precision Grouped GEMM.
 
 By resolving key hardware-alignment conflicts in variable-length scenarios—specifically, static TMA descriptor limitations and memory boundary misalignments—our approach simultaneously enhances memory efficiency and computational throughput without degrading numerical accuracy.
 
@@ -171,7 +167,7 @@ Alignment analysis for $C^g$: The output tensor $C^g$ participates in TMA operat
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//16d88880-f722-4abd-8f48-98a041b1e22c/markdown_4/imgs/img_in_image_box_214_829_973_1136.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-02-13T02%3A11%3A47Z%2F-1%2F%2Ff0cd1952786b4a1e6f104521fecdb6e5565c2351c1d168aa9896a9874f4665de" alt="Image" width="62%" /></div>
 
 
-<div style="text-align: center;">Figure 3. An illustration of TMA runtime selection and the two-phase load-store operation. The configuration uses  $ M^{g} = 381 $ and N = 128 for demonstration purposes.</div>
+<div style="text-align: center;">Figure 3. An illustration of TMA runtime selection and the two-phase load-store operation. The configuration uses  $M^{g} = 381$ and N = 128 for demonstration purposes.</div>
 
 
 Figure 3 demonstrates our method using group $g$ with output matrix dimensions $[M^g, N] = [253, 128]$. With block_M = 128, the first 128 rows (white region) use standard TMA operations with descriptor [128, 128], while the residual $res^g = 125$ rows (yellow) require our two-phase approach.
