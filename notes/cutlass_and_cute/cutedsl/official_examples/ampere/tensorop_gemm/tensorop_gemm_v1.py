@@ -40,7 +40,6 @@ import torch
 
 import cutlass
 import cutlass.cute as cute
-import cutlass.torch as cutlass_torch
 from cutlass.cute.runtime import from_dlpack
 
 
@@ -98,7 +97,7 @@ class TensorOpGemmV1:
         # 2. GMEM → SMEM 拷贝: 同步的 CopyUniversalOp, 128-bit 宽度
         #
         #    没有 cp.async, 没有流水线 —— 最直白的"搬数据"。
-        #    每个 copy atom 搬 128 bit = 8 个 FP16 元素。
+        #    每个 copy atom 搬 128 bit(16 bytes) = 8 个 FP16 元素。
         # =================================================================
         copy_bits = 128
         copy_elems = copy_bits // self.ab_dtype.width   # 128 / 16 = 8
@@ -109,6 +108,9 @@ class TensorOpGemmV1:
             num_bits_per_copy=copy_bits,
         )
 
+        # 一个 Copy Atom 描述了一个线程的一次拷贝
+        # 我们有 128 个线程，需要让它们协作拷贝整个 128×32 的 Tile。
+        
         # A 是 M-major: 线程沿 M 方向排列 (保证 GMEM 合并访问)
         #   thread_layout = (16, 8), stride=(1, 16)
         #     16 个线程沿 M, 8 个线程沿 K

@@ -147,6 +147,8 @@ C[16×8] += A[16×16] × B[8×16]^T
 
 ### 1.4 `atom_layout_mnk = (2, 2, 1)` —— 核心参数详解
 
+atom是"硬件提供的能执行的矩阵乘法的最小的单位"。见[MMA抽象](../../../blog/reed_zhihu/4_mma_abstraction.md)
+
 **这是最容易让人困惑的参数。** 让我从头解释：
 
 **问题**：一次 MMA 指令只覆盖 16×8 的输出，但我们的 CTA Tile 是 128×128。怎么办？
@@ -1007,6 +1009,8 @@ ref = torch.einsum(
 | `cute.arch.sync_threads()` | 设备 | 线程块同步 | 等价于 __syncthreads() |
 | `cute.make_fragment_like(tensor, dtype)` | 设备 | 创建同形状不同类型 fragment | 用于类型转换 |
 | `from_dlpack(torch_tensor, align)` | 主机 | PyTorch→CuTe 转换 | 零拷贝 |
+
+本节涉及的数据类型：cutlass.Float16, cutlass.Float32
 
 ---
 
