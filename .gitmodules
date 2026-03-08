@@ -1,33 +1,3 @@
-[submodule "third-party/fast.cu"]
-	path = third-party/fast.cu
-	url = https://github.com/pranjalssh/fast.cu
-[submodule "third-party/cfx-article-src"]
-	path = third-party/cfx-article-src
-	url = https://github.com/ColfaxResearch/cfx-article-src
-[submodule "third-party/SGEMM_CUDA"]
-	path = third-party/SGEMM_CUDA
-	url = https://github.com/siboehm/SGEMM_CUDA
 [submodule "third-party/cudacodes"]
 	path = third-party/cudacodes
 	url = https://github.com/Maharshi-Pandya/cudacodes
-[submodule "third-party/cutlass-kernels"]
-	path = third-party/cutlass-kernels
-	url = https://github.com/ColfaxResearch/cutlass-kernels
-[submodule "third-party/Cute-Learning"]
-	path = third-party/Cute-Learning
-	url = https://github.com/DD-DuDa/Cute-Learning
-[submodule "third-party/CutlassAcademy"]
-	path = third-party/CutlassAcademy
-	url = https://github.com/MekkCyber/CutlassAcademy
-[submodule "third-party/CUDA-Learn-Notes"]
-	path = third-party/CUDA-Learn-Notes
-	url = https://github.com/DefTruth/CUDA-Learn-Notes
-[submodule "third-party/parallel_prefix_sum"]
-	path = third-party/parallel_prefix_sum
-	url = https://github.com/li199603/parallel_prefix_sum
-[submodule "third-party/CUDA-GEMM-Optimization"]
-	path = third-party/CUDA-GEMM-Optimization
-	url = https://github.com/leimao/CUDA-GEMM-Optimization
-[submodule "third-party/CUDA-Demo"]
-	path = third-party/CUDA-Demo
-	url = https://github.com/XiaoDiandian-623/CUDA-Demo
