@@ -74,6 +74,469 @@ Tensor Core MMA 指令
 
 ---
 
+### 0.4 Tensor Core 编程简介
+
+#### Tensor Core 是什么？
+
+Tensor Core 是 NVIDIA 从 Volta 架构开始引入的专用矩阵乘法硬件单元，专为深度学习中的 GEMM 计算加速而设计。与普通 CUDA Core（每个线程执行一次标量 FMA）不同，Tensor Core 以**矩阵块**为单位执行乘加运算。
+
+在 Ampere 架构上，单条 Tensor Core 指令的形状为 **m16n8k16**，即：
+
+```
+一次 MMA 指令：
+  输入 A: 16×16 (FP16)
+  输入 B: 8×16  (FP16，实际为 16×8 的转置)
+  输出 C: 16×8  (FP32)
+```
+
+一次指令完成 `16 × 8 × 16 × 2 = 4096` 次浮点运算（乘加各算一次），而普通 CUDA Core 一条 FMA 只完成 2 次运算。
+
+#### 核心要点：计算粒度是 Warp，不是线程
+
+这是 Tensor Core 编程与普通 CUDA 编程最根本的区别：
+
+> **普通 SIMT 模型**：每个线程独立执行，线程之间逻辑上没有依赖。
+>
+> **Tensor Core MMA**：**一个 Warp（32 个线程）协同执行一条 MMA 指令**，任何一个线程缺席，整条指令都无法完成。
+
+这意味着：
+
+- 矩阵 A/B/C 的数据被**分散持有**在 warp 的 32 个线程的寄存器中，每个线程持有矩阵的一个"片段"（fragment）
+- 每个线程"看到"的是它自己负责的那几个元素，但硬件层面 32 个线程联动才完成一次 m16n8k16 计算
+- CuTe DSL 通过 `make_fragment_A/B/C` 和 `partition_A/B/C` 抽象了这种分片关系，让程序员能用"单线程视角"编写代码，底层仍是 warp 协作
+
+#### 数据如何分布在 32 个线程中？
+
+以 Ampere m16n8k16、FP16 输入、FP32 输出为例：
+
+```
+A 矩阵 (16×16, FP16)
+  每个线程持有 8 个 FP16 元素（分布在 M 和 K 两个维度）
+  32 个线程 × 8 = 256 个元素 = 16×16 ✓
+
+B 矩阵 (16×8, FP16)
+  每个线程持有 4 个 FP16 元素
+  32 个线程 × 4 = 128 个元素 = 16×8 ✓
+
+C 矩阵 (16×8, FP32)
+  每个线程持有 4 个 FP32 元素（两个 M 行 × 两个 N 列）
+  32 个线程 × 4 = 128 个元素 = 16×8 ✓
+```
+
+CuTe 把每个线程持有的这些元素称为 **fragment**，它存储在寄存器（Register File）中，对应代码中的 `tCrA`、`tCrB`、`tCrC`。
+
+#### SMEM 与 ldmatrix 的作用
+
+由于全局内存延迟高，A/B 数据先经 `cp.async`（或同步拷贝）搬入 **共享内存（SMEM）**，然后再用 `ldmatrix` 指令从 SMEM 加载到寄存器，完成最终的 fragment 分配。
+
+```
+GMEM (全局内存)
+  │  cute.copy / cp.async
+  ▼
+SMEM (共享内存, 一个 CTA 内所有 Warp 共享)
+  │  ldmatrix (Tensor Core 专用 SMEM→寄存器指令)
+  ▼
+Register (寄存器, 每个线程私有 fragment)
+  │  mma.sync (Warp 协作执行 m16n8k16)
+  ▼
+Register (累加器 fragment, FP32)
+  │  cute.copy
+  ▼
+GMEM (写回 C 矩阵)
+```
+
+V1 版本用 `autovec_copy` 替代 `ldmatrix`（V3 才引入），但数据流向相同。
+
+#### 为什么需要 Tiled MMA？
+
+单条 m16n8k16 只覆盖 16×8 的输出，而一个 CTA 要计算 128×128 的输出块，需要将 MMA atom 在 M/N 方向重复铺排：
+
+```
+atom_layout_mnk = (2, 2, 1)
+  → M 方向铺 2 次 × N 方向铺 2 次 = 4 个 warp 并行执行 MMA
+  → 每次 Tiled MMA 覆盖：(2×16) × (2×8) = 32×16 的输出
+
+再通过 K 方向的循环（k_tile × k_block）累加完整个 K 维度。
+```
+
+`make_tiled_mma` 就是描述这种"如何把 atom 铺满 CTA Tile"的蓝图对象，而 `get_slice(tidx)` 则把这张蓝图投影到单个线程的视角。
+
+---
+
+### 0.5 CuTe DSL 的核心抽象
+
+> 本节内容基于 CUDA 专家 reed 的知乎系列文章（[Layout](https://zhuanlan.zhihu.com/p/661182311)、[Layout 代数解释](https://zhuanlan.zhihu.com/p/662089556)、[Tensor](https://zhuanlan.zhihu.com/p/663093816)、[MMA 抽象](https://zhuanlan.zhihu.com/p/663092747)、[Copy 抽象](https://zhuanlan.zhihu.com/p/666232173)、[简单 GEMM 实现](https://zhuanlan.zhihu.com/p/667521889)），这些文章描述的是 C++ 版本的 CuTe，其设计思想与 CuTe DSL（Python）完全一致。
+
+CuTe DSL 的核心抽象可分为四层：**Layout → Tensor → Copy → MMA**。它们自底向上构建，共同支撑起 GEMM 等高性能算子的表达。
+
+---
+
+#### 抽象一：Layout —— 坐标到地址的映射函数
+
+**Layout 本质是一个函数**：将逻辑坐标映射到物理内存偏移量。
+
+```
+offset = Layout(coordinate) = Σ(coordinate_i · stride_i)
+```
+
+Layout 由两部分组成：
+
+| 组成 | 含义 |
+|------|------|
+| **Shape** | 逻辑空间的结构，描述各维度的大小 |
+| **Stride** | 每个维度上移动 1 步对应的物理地址偏移量 |
+
+**层次化 Layout（Hierarchy Layout）** 是 CuTe 最重要的创新：传统 stride 描述要求每个轴只有一个 stride 值（即轴必须单调），无法表达"分块"后的复杂排布。CuTe 允许 Shape 和 Stride 本身是嵌套结构（Tensor 套 Tensor），例如：
+
+```
+# 一个 4×8 的矩阵，按 2×4 分块后的层次化表示：
+shape:  (4, (2, 4))    # 行方向 4 个元素；列方向：内层 2 列，外层重复 4 次
+stride: (2, (1, 8))    # 对应各层的地址步长
+```
+
+在 Layout 之上定义了一套**代数运算**，正是这些运算支撑了 CuTe 所有上层抽象：
+
+| 运算 | 语义 | GEMM 中的用途 |
+|------|------|--------------|
+| **slice**（切片） | 固定部分维度，全选其余维度 | 选取某个 K-tile |
+| **product**（乘法） | 将一个 Layout 重复若干次 | 构造 TiledMMA/TiledCopy 的线程-数据映射 |
+| **divide**（除法） | 将 Layout 按 tile 大小分块 | `local_tile`、`partition` 的底层实现 |
+| **composition**（复合） | 函数复合，串联两层映射 | SMEM Swizzle 布局 |
+| **right_inverse**（右逆） | 找逆映射 | retile 操作的基础 |
+
+---
+
+#### 抽象二：Tensor —— Layout + 存储
+
+**Tensor = Layout + Storage**（指针 或 寄存器）
+
+```python
+# 堆上 Tensor（GMEM/SMEM，持有指针）
+mA = make_tensor(make_gmem_ptr(ptr), make_shape(M, K), make_stride(K, 1))
+
+# 栈上 Tensor（寄存器 fragment，Layout 必须为静态）
+tCrC = tiled_mma.make_fragment_C(tCgC)
+```
+
+CuTe 中的 Tensor **不同于深度学习框架中的 Tensor**：
+
+| | 深度学习框架 Tensor | CuTe Tensor |
+|-|--------------------|----|
+| 核心作用 | 数据实体，Tensor 间运算产生新 Tensor | 数据的**逻辑描述**，变换只改 Layout，不移动数据 |
+| `local_tile` | 产生新的数据副本 | 只改变 Layout，底层指针不变 |
+| 设计目标 | 表达计算图 | 表达数据排布和分块策略 |
+
+关键操作：
+
+| API | 作用 |
+|-----|------|
+| `local_tile(tensor, tile, coord)` | 从大 Tensor 中按 tile 大小切出指定坐标的子块 |
+| `local_partition(tensor, tile)` | 将大 Tensor 分块后，每块取出对应线程的元素 |
+| `recast<NewType>(tensor)` | 重解释数据类型（类似 `reinterpret_cast`） |
+| `make_fragment_like(tensor)` | 在寄存器（栈）上分配与给定 Tensor 形状相同的 fragment |
+
+---
+
+#### 抽象三：MMA —— 五层分层抽象
+
+CuTe 对 Tensor Core MMA 的抽象分为五层，从底层硬件指令到单线程视角的任务分配：
+
+```
+MMAOperation          ← 封装 PTX 指令（mma.sync），定义寄存器类型和 fma 接口
+      ↓
+MMA_Traits            ← 提供 MMAOperation 使用者所需的元信息：
+                         指令形状 Shape_MNK、线程-数据映射 ALayout/BLayout/CLayout
+      ↓
+MMA_Atom              ← 最小不可分割的 MMA 单元（一个 warp 执行一次 mma.sync）
+      ↓
+TiledMMA              ← 将 Atom 在 M/N/K 方向重复（AtomLayoutMNK），
+                         形成覆盖 CTA Tile 的"MMA 蓝图"
+      ↓
+ThrMMA                ← 由 tiled_mma.get_slice(tidx) 获得，
+                         "我这个线程"在 TiledMMA 中的角色和数据视图
+```
+
+对应 CuTe DSL 中的 API 调用链：
+
+```python
+op         = cute.nvgpu.warp.MmaF16BF16Op(...)        # MMAOperation + Traits
+tC         = cute.make_layout(atom_layout_mnk)         # AtomLayoutMNK
+tiled_mma  = cute.make_tiled_mma(op, tC, ...)          # TiledMMA
+thr_mma    = tiled_mma.get_slice(tidx)                 # ThrMMA ← 分界线
+tCsA       = thr_mma.partition_A(sA)                   # 线程视图下的 A 数据
+tCrC       = tiled_mma.make_fragment_C(tCgC)           # 累加器 fragment
+cute.gemm(tiled_mma, tCrC, tCrA, tCrB, tCrC)          # 触发计算
+```
+
+各层职责对照：
+
+| 功能 | 对应抽象 |
+|------|---------|
+| 指令 + 寄存器类型 | `MMAOperation` |
+| 指令形状 + 线程-数据映射 | `MMA_Traits` |
+| 原子能力（单 warp，一次 mma.sync） | `MMA_Atom` |
+| 块状能力（多 Atom 铺满 CTA Tile） | `TiledMMA` |
+| 线程级数据划分 | `ThrMMA`（`get_slice` + `partition_A/B/C`） |
+| 触发执行 | `cute.gemm(tiled_mma, ...)` |
+
+---
+
+#### 抽象四：Copy —— 与 MMA 对称的五层抽象
+
+Copy 抽象解决"数据如何在各级存储之间搬运"的问题，其结构与 MMA 完全对称：
+
+```
+CopyOperation         ← 封装拷贝 PTX 指令（ldmatrix / cp.async / LDS 等）
+      ↓
+Copy_Traits           ← 补充操作所需的元信息：线程 ID 映射、源/目标数据 Layout
+      ↓
+Copy_Atom             ← 最小不可分割的拷贝单元（单次指令能搬的数据量）
+      ↓
+TiledCopy             ← 将 Atom 重复，形成覆盖整个 Tile 的"拷贝蓝图"
+      ↓
+ThrCopy               ← 由 tiled_copy.get_slice(tidx) 获得，
+                         "我这个线程"负责搬哪些元素
+```
+
+对应 CuTe DSL 中的 API 调用链：
+
+```python
+atom_copy   = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), dtype, ...)  # Copy_Atom
+tiled_copy  = cute.make_tiled_copy_tv(atom_copy, thread_layout, value_layout) # TiledCopy
+thr_copy    = tiled_copy.get_slice(tidx)                                       # ThrCopy
+tAgA        = thr_copy.partition_S(gA)   # 当前线程负责读哪些 GMEM 元素
+tAsA        = thr_copy.partition_D(sA)   # 当前线程负责写哪些 SMEM 元素
+cute.copy(tiled_copy, tAgA, tAsA)        # 触发拷贝
+```
+
+值得特别关注的是 **`ldmatrix` 指令**（V3 引入）：这是 Turing 及以后架构提供的专用 SMEM→寄存器加载指令，warp 内每个线程提供一个 SMEM 地址（16 Bytes），32 个线程协作一次完成整个 16×16 FP16 矩阵的加载，并自动分配到各线程的寄存器 fragment 中，比普通 LDS 指令效率高得多。
+
+| 功能 | 对应抽象 |
+|------|---------|
+| 指令 + 存储层次 | `CopyOperation` |
+| 线程-数据 Layout | `Copy_Traits` |
+| 原子拷贝能力 | `Copy_Atom` |
+| 块状拷贝能力 | `TiledCopy` |
+| 线程级数据划分 | `ThrCopy`（`partition_S/D`，`retile_S/D`） |
+| 触发执行 | `cute.copy(tiled_copy, src, dst)` |
+
+---
+
+#### 四层抽象的关系总览
+
+```
+Layout    ─── 逻辑坐标 → 物理偏移的映射函数，支持层次化描述和代数运算
+   ↓
+Tensor    ─── Layout + Storage，描述数据排布；变换只改 Layout，不移动数据
+   ↓
+Copy      ─── 数据搬运蓝图：CopyOperation → Atom → TiledCopy → ThrCopy → cute.copy
+   ↓
+MMA       ─── 矩阵乘蓝图： MMAOperation  → Atom → TiledMMA  → ThrMMA  → cute.gemm
+```
+
+**统一的设计模式**：Copy 和 MMA 都遵循"**指令封装 → Traits 适配 → Atom 原子 → Tiled 扩展 → get_slice 下沉到线程**"的五层模式。`get_slice(tidx)` 是整个编程模型从 Collective（集体）视角到 Thread（单线程）视角的**统一分界线**。
+
+---
+
+### 0.6 用 CuTe DSL 开发 GEMM 算子的基本步骤
+
+CuTe DSL 的编程模型分为两层：**Tile 层（Collective 视角）** 和 **线程层（Thread 视角）**，分界线是 `get_slice(tidx)`。开发一个 GEMM 算子通常按以下步骤进行。
+
+#### 步骤一：确定超参数（`__init__`）
+
+在类的初始化阶段，确定所有静态配置：
+
+| 超参数 | 含义 | V1 示例 |
+|--------|------|---------|
+| `ab_dtype` / `c_dtype` / `acc_dtype` | 输入、输出、累加器的数据类型 | `Float16` / `Float16` / `Float32` |
+| `cta_tiler` | 每个 CTA 负责的 Tile 大小 `(bM, bN, bK)` | `(128, 128, 32)` |
+| `mma_inst_shape` | MMA 指令形状 `(m, n, k)` | `(16, 8, 16)` ← Ampere m16n8k16 |
+| `atom_layout_mnk` | MMA atom 在 M/N/K 方向的复制次数 | `(2, 2, 1)` → 4 warps, 128 线程 |
+
+#### 步骤二：构建 Collective 蓝图（`@cute.jit` 的 `__call__`）
+
+这一阶段在 Host 端、JIT 编译期执行，构建描述"整个 CTA 如何处理数据"的对象，此时**尚不涉及任何具体线程**。
+
+**2.1 设计 SMEM 布局**
+
+```python
+sA_layout = cute.make_layout((bM, bK), stride=(1, bM))  # M-major，列主序
+sB_layout = cute.make_layout((bN, bK), stride=(1, bN))  # N-major，列主序
+smem_size = cute.size_in_bytes(ab_dtype, sA_layout) + cute.size_in_bytes(ab_dtype, sB_layout)
+```
+
+V1 使用最简单的列主序，无 Swizzle（可能有 bank conflict，但正确性不受影响）。
+
+**2.2 构建 TiledCopy（GMEM → SMEM 拷贝蓝图）**
+
+```python
+atom_copy = cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), ab_dtype, num_bits_per_copy=128)
+tiled_copy_A = cute.make_tiled_copy_tv(atom_copy, thread_layout_A, value_layout_A)
+tiled_copy_B = cute.make_tiled_copy_tv(atom_copy, thread_layout_B, value_layout_B)
+```
+
+- `make_copy_atom`：定义单次拷贝的指令类型和宽度（V1 用同步的 `CopyUniversalOp`，128-bit = 8 个 FP16）
+- `make_tiled_copy_tv`：将所有线程和每个线程的多次搬运组合成覆盖整个 Tile 的"平铺拷贝"
+
+**2.3 构建 TiledMMA（Tensor Core 计算蓝图）**
+
+```python
+op = cute.nvgpu.warp.MmaF16BF16Op(ab_dtype, acc_dtype, mma_inst_shape)
+tC = cute.make_layout(atom_layout_mnk)   # (2, 2, 1)：4 个 warp 的布局
+tiled_mma = cute.make_tiled_mma(op, tC, permutation_mnk=permutation_mnk)
+```
+
+- `MmaF16BF16Op`：封装底层 m16n8k16 PTX 指令
+- `make_tiled_mma`：将单个 warp 的 MMA atom 在 M/N 方向复制，形成覆盖整个 Tile 的 Tiled MMA
+
+**2.4 计算 Grid 维度并 launch kernel**
+
+```python
+grid_dim = *cute.ceil_div(mC.shape, (bM, bN)), 1
+self.kernel(...).launch(grid=grid_dim, block=[num_threads, 1, 1], smem=smem_size)
+```
+
+#### 步骤三：在 Kernel 内执行计算（`@cute.kernel`）
+
+GPU Kernel 内部分为 Tile 层操作、Tile→Thread 的映射，以及主循环和 Epilogue 四个阶段。
+
+**3.1 CTA 级 Tile 切分（Tile 层，Collective 视角）**
+
+```python
+gA = cute.local_tile(mA, tiler=cta_tiler, coord=(bidx, bidy, None), proj=(1, None, 1))
+gB = cute.local_tile(mB, tiler=cta_tiler, coord=(bidx, bidy, None), proj=(None, 1, 1))
+gC = cute.local_tile(mC, tiler=cta_tiler, coord=(bidx, bidy, None), proj=(1, 1, None))
+sA = smem.allocate_tensor(ab_dtype, sA_layout, 16)
+sB = smem.allocate_tensor(ab_dtype, sB_layout, 16)
+```
+
+`local_tile` 根据 CTA 的 `(bidx, bidy)` 坐标，从全局矩阵中切出当前 CTA 负责的子块；`K` 方向保留为额外维度（即 `k_tile` 索引）。
+
+**3.2 从 Tile 层到线程层（分界线：`get_slice(tidx)`）**
+
+这是 CuTe 编程模型最关键的一步——将 Collective 视角降维至单线程视角：
+
+```python
+# Copy 分区：每个线程知道自己负责搬哪些元素
+thr_copy_A = tiled_copy_A.get_slice(tidx)
+tAgA = thr_copy_A.partition_S(gA)   # GMEM 源（含 k_tile 维度）
+tAsA = thr_copy_A.partition_D(sA)   # SMEM 目标
+
+# MMA 分区：每个线程知道自己持有哪些寄存器片段
+thr_mma = tiled_mma.get_slice(tidx)
+tCsA = thr_mma.partition_A(sA)      # SMEM A 的 MMA 视图
+tCsB = thr_mma.partition_B(sB)      # SMEM B 的 MMA 视图
+tCgC = thr_mma.partition_C(gC)      # GMEM C 的 MMA 视图
+tCrA = tiled_mma.make_fragment_A(tCsA)   # A 的寄存器片段
+tCrB = tiled_mma.make_fragment_B(tCsB)   # B 的寄存器片段
+tCrC = tiled_mma.make_fragment_C(tCgC)   # 累加器（FP32），清零
+```
+
+**3.3 主循环（Mainloop）——沿 K 方向累加**
+
+```
+for k_tile in range(k_tile_count):          # 外层：K 方向的大块（每块 bK=32）
+    GMEM → SMEM：cute.copy(tiled_copy_A, tAgA[..., k_tile], tAsA)
+    cute.arch.sync_threads()                # 等待 SMEM 写完
+    for k_block in range(num_k_block):      # 内层：每个 MMA 处理 K=16（共 2 次）
+        SMEM → Register：cute.autovec_copy(tCsA[..., k_block], tCrA[..., k_block])
+        MMA 计算：cute.gemm(tiled_mma, tCrC, tCrA[..., k_block], tCrB[..., k_block], tCrC)
+    cute.arch.sync_threads()                # 等待 MMA 完成，再加载下一块
+```
+
+V1 的主循环是最朴素的"加载→等待→计算→等待"模式，无流水线、无预取。
+
+**3.4 Epilogue——写回结果**
+
+```python
+tCrD = cute.make_fragment_like(tCrC, c_dtype)
+tCrD[None] = tCrC.load().to(c_dtype)        # FP32 → FP16
+cute.copy(atom_copy_out, tCrD, tCgC)        # 寄存器 → GMEM
+```
+
+#### 完整流程总览
+
+```
+Host 端（__init__）
+  └── 确定超参数：数据类型、Tile 大小、MMA 指令、线程数
+
+Host 端（@cute.jit 的 __call__）            ← Tile 层蓝图
+  ├── make_layout：SMEM 布局
+  ├── make_copy_atom + make_tiled_copy_tv：GMEM→SMEM 拷贝蓝图
+  ├── make_tiled_mma：Tensor Core 计算蓝图
+  └── kernel.launch：配置 Grid/Block/SMEM 并启动
+
+GPU Kernel（@cute.kernel）
+  ├── local_tile：CTA 级切分（Tile 层）
+  ├── SmemAllocator：分配共享内存（Tile 层）
+  ├── get_slice(tidx) + partition_S/D/A/B/C  ← 分界线：Tile 层 → 线程层
+  ├── make_fragment_A/B/C：分配寄存器片段
+  ├── Mainloop：for k_tile → copy(GMEM→SMEM) → sync → for k_block → copy(SMEM→Reg) → gemm → sync
+  └── Epilogue：类型转换 → copy(Reg→GMEM)
+```
+
+---
+
+### 0.7 atom的含义
+在 CuTe/CuTe DSL 的语境中，**"atom"（原子）** 借鉴了物理学中"原子是不可再分的最小单元"的含义，指**硬件层面不可再分割的最小操作单元**。
+
+---
+
+#### 核心含义：硬件上不可分割的最小指令单元
+
+一个 atom 直接对应**一条硬件指令**的能力边界：
+
+| atom 类型 | 对应硬件指令 | 最小粒度 |
+|-----------|------------|--------|
+| `MMA_Atom` / `make_copy_atom(MmaF16BF16Op)` | `mma.sync.aligned.m16n8k16`（PTX） | 一个 warp（32 线程）协同执行一次 MMA，计算 16×8×16 的矩阵乘 |
+| `Copy_Atom` / `make_copy_atom(CopyUniversalOp, num_bits=128)` | 128-bit 宽度的 load/store | 一个线程一次搬 128 bit（8 个 FP16）|
+| `Copy_Atom` / `make_copy_atom(SM75_U32x1_LDSM_N)` | `ldmatrix`（PTX） | 一个 warp 协同从 SMEM 加载一块矩阵到寄存器 |
+
+**"不可分割"的含义**：
+- `MMA_Atom` 的 32 个线程**必须全部参与**，少一个线程整条指令就无法正确执行——这是 warp 级协作指令的本质约束
+- `Copy_Atom` 定义了单次 load/store 指令的**最小数据宽度**，无法进一步拆小
+
+---
+
+#### atom 是"组合"的基础单元
+
+atom 本身能力有限（m16n8k16 只覆盖 16×8 的输出），要覆盖整个 CTA Tile（128×128），就需要把 atom **重复铺排**，这就是 **Tiled** 的含义：
+
+```
+Tiled = atom × 重复次数
+```
+
+在代码中体现为：
+
+```python
+# atom_layout_mnk = (2, 2, 1)
+# 含义：把 MMA_Atom 在 M 方向重复 2 次、N 方向重复 2 次、K 方向 1 次
+# → 4 个 warp 并行，形成 TiledMMA
+tC = cute.make_layout(self.atom_layout_mnk)   # (2, 2, 1)
+tiled_mma = cute.make_tiled_mma(op, tC, permutation_mnk=permutation_mnk)
+```
+
+```python
+# Copy_Atom：每个线程搬 8 个 FP16（128 bit）
+# TiledCopy：128 个线程协同，覆盖整个 128×32 的 Tile
+atom_copy  = cute.make_copy_atom(CopyUniversalOp(), dtype, num_bits_per_copy=128)
+tiled_copy = cute.make_tiled_copy_tv(atom_copy, thread_layout, value_layout)
+```
+
+---
+
+#### 总结：atom 的三层内涵
+
+```
+atom
+ ├── 硬件语义：直接对应一条 PTX/硬件指令（mma.sync / ldmatrix / LDS.128 等）
+ ├── 粒度边界：硬件执行的最小不可分单元，分割会破坏指令的正确性
+ └── 组合基础：TiledMMA / TiledCopy = atom × 铺排方式，
+               get_slice(tidx) 再把 Tiled 下沉到单线程视角
+```
+
+类比来说：atom 之于 CuTe，就像汇编指令之于高级语言——它是抽象的最底层，往下是 PTX/硬件，往上是 Tiled（集体操作蓝图）和 Thread（单线程视图）。
+
 ## 第一部分：`__init__` —— 超参数的含义
 
 ```python
@@ -653,7 +1116,7 @@ sB = smem.allocate_tensor(self.ab_dtype, sB_layout, 16)
 **参数**：
 - `dtype`：元素类型，`Float16`
 - `layout`：布局，定义形状和步长
-- `alignment`：对齐要求，16 = 16 字节对齐
+- `alignment`：对齐要求，16 = 16 字节对齐。这个 16 的含义是 16 字节（128 bit）对齐，它与代码中 Copy 操作的数据宽度直接绑定。
 
 **返回**：一个指向共享内存的 CuTe Tensor 对象。
 
