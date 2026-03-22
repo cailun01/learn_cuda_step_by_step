@@ -196,14 +196,14 @@ tensorop_gemm.py:
 
 两者都展示了现代GPU GEMM的核心优化技术（分块、流水线、异步拷贝），但tensorop_gemm.py额外展示了如何充分利用专用硬件加速器的技巧。
 
-# 学习大纲
+# tensorop_gemm 学习大纲
 我来帮你梳理一个学习 `TensorOpGemm` 的大纲。这是一个使用 CuTe DSL 编写的 Ampere Tensor Core GEMM 实现，代码结构清晰但涉及概念较多。
 
 ## TensorOpGemm 学习大纲
 
 ### 第一部分：基础架构理解
 
-#### 1.1 类初始化 (`__init__`)
+#### 1.1 类初始化 (`__init__函数`)
 - **CTA Tiler（线程块切分）**: `(128, 128, 32)` 的含义
 - **多阶段流水线**: `num_stages = 3` 的作用
 - **Atom Layout**: `atom_layout_mnk` 参数的意义
@@ -247,7 +247,7 @@ tiled_mma = cute.make_tiled_mma(op, tC, permutation_mnk=...)
 - **Permutation**: 为什么 N-mode 需要 `* 2`
 - **线程布局**: Atom Layout 如何映射到 Warp
 
-#### 2.4 Grid Rasterization (L253-270)
+#### 2.4 ThreadBlock Rasterization (L253-270)
 - **基础 Grid 划分**: `ceil_div` 的作用
 - **光栅化优化**: `raster_factor` 提高数据重用
 

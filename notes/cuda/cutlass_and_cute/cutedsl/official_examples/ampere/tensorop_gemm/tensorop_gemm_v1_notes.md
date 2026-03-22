@@ -139,9 +139,9 @@ mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32
 C[16×8] += A[16×16] × B[8×16]^T
 ```
 
-- 输出：16 行 × 8 列 = 128 个 FP32 元素
+- 输出 C：16 行 ×  8 列 = 128 个 FP32 元素
 - 输入 A：16 行 × 16 列 = 256 个 FP16 元素
-- 输入 B：8 行 × 16 列 = 128 个 FP16 元素
+- 输入 B： 8 行 × 16 列 = 128 个 FP16 元素
 
 **这个形状是硬件决定的，不能修改。** 我们只能选择如何"铺放"多个这样的指令来覆盖更大的 Tile。
 
@@ -253,7 +253,7 @@ smem_size = (
 # 总计 16384 bytes = 16 KB
 ```
 
-### 2.2 拷贝原子（Copy Atom）
+### 2.2 Copy Atom
 
 ```python
 copy_bits = 128
@@ -544,6 +544,71 @@ gA.shape = (128, 32, 8)
 # 维度 2: K 方向 8 个 tile (256/32=8)
 #         coord=None 产生了这个额外维度
 ```
+
+推导的关键在于 `coord` 中的 `None` 的含义。
+
+##### `local_tile` 的两种 coord 行为
+
+`local_tile` 的 `coord` 参数对于每个维度有两种不同的行为：
+
+```
+coord = 某个整数 n  →  "选取第 n 个 tile"，该维度消失，不出现在结果形状中
+coord = None        →  "保留所有 tile"，该维度被拆成 (tile_size, num_tiles) 两个维度
+```
+
+##### gA 的推导过程
+
+```
+mA.shape = (256, 256)          # (M=256, K=256)
+tiler = (128, 128, 32)         # (bM, bN, bK)
+proj = (1, None, 1)            # A 只用 bM=128 和 bK=32
+coord = (bidx=0, bidy=0, None) # 经 proj 过滤后 A 实际看到的是 (0, None)
+```
+
+投影后，对 A 实际生效的是：
+
+```
+有效 tiler = (128, 32)     ← proj 去掉了 bN
+有效 coord = (0, None)     ← proj 去掉了 bidy
+```
+
+逐维度分析：
+
+```
+M 维度: mA.shape[0]=256, tiler=128, coord=0
+  → 选取第 0 个 tile → A[0:128, :]
+  → 结果贡献: 128（单个tile的大小）
+
+K 维度: mA.shape[1]=256, tiler=32, coord=None
+  → 不选择任何一个，保留所有 tile
+  → 256 / 32 = 8 个 tile
+  → 结果贡献: 32, 8（tile大小 和 tile数量）
+```
+
+因此：
+
+```
+gA.shape = (128, 32, 8)
+              ↑    ↑   ↑
+              M   K内  K方向
+            tile  部分 共8个
+                  大小 tile
+```
+
+##### 为什么要这样设计？
+
+`None` 产生的第三维 `8` 就是后续 mainloop 要迭代的 **K 方向 tile 索引**：
+
+```python
+# 在 kernel 的 mainloop 中：
+k_tile_count = cute.size(gA, mode=[2])  # = 8
+
+for k_tile in range(k_tile_count):      # k_tile = 0, 1, ..., 7
+    # 取第 k_tile 个 K-tile 的数据
+    tAgA[None, None, None, k_tile]      # shape: (CPY, CPY_M, CPY_K)
+```
+
+如果 `coord=None` 换成 `coord=某个整数`，就只会得到那一个 K-tile，形状就是 `(128, 32)`，没有第三维了。用 `None` 是 CuTe 一次性拿到"所有 K-tile 的连续视图"的惯用法，让 K 方向的循环变得自然。
 
 **gB 的推导**：
 
