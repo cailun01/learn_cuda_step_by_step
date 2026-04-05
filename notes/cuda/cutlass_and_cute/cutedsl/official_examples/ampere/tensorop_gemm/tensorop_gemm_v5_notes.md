@@ -157,32 +157,32 @@ V5 的 kernel 分为三个明确的阶段：
 ┌─────────────────────────────────────────────────────────────┐
 │ Prologue（序言）                                             │
 │                                                             │
-│   作用: 进入主循环前，预填充 num_stages-1 = 2 个 stage      │
-│   这样主循环第 0 次迭代时，stage 0 的数据已经就绪           │
+│   作用: 进入主循环前，预填充 num_stages-1 = 2 个 stage        │
+│   这样主循环第 0 次迭代时，stage 0 的数据已经就绪              │
 │                                                             │
-│   for stage in range(num_stages - 1):  # stage = 0, 1      │
-│     cp.async tile[k_tile_index] → sA/sB[stage]             │
+│   for stage in range(num_stages - 1):  # stage = 0, 1       │
+│     cp.async tile[k_tile_index] → sA/sB[stage]              │
 │     k_tile_index += 1                                       │
 │     commit_group()                                          │
-│   # 结束后: group 0 (tile 0) 和 group 1 (tile 1) 已发出   │
+│   # 结束后: group 0 (tile 0) 和 group 1 (tile 1) 已发出      │
 │   # pipe_read = 0, pipe_write = 2                          │
 ├─────────────────────────────────────────────────────────────┤
 │ Mainloop（主循环）                                          │
 │                                                             │
 │   for k_tile in range(k_tile_count):                        │
-│     # 等到只剩 1 组未完成（stage[pipe_read] 已就绪）        │
-│     wait_group(num_stages - 2)  # = wait_group(1)          │
+│     # 等到只剩 1 组未完成（stage[pipe_read] 已就绪）          │
+│     wait_group(num_stages - 2)  # = wait_group(1)           │
 │     sync_threads()                                          │
 │                                                             │
-│     # 发起下一个加载（与下面的计算重叠！）                   │
+│     # 发起下一个加载（与下面的计算重叠！）                     │
 │     if k_tile + num_stages - 1 < k_tile_count:             │
 │       cp.async tile[k_tile_index] → sA/sB[pipe_write]      │
 │     k_tile_index += 1                                       │
 │     commit_group()                                          │
 │                                                             │
-│     # 计算当前 stage（与上面的 cp.async 并行）              │
+│     # 计算当前 stage（与上面的 cp.async 并行）                │
 │     for k_block:                                            │
-│       ldmatrix(sA/sB[pipe_read] → register)                │
+│       ldmatrix(sA/sB[pipe_read] → register)                 │
 │       gemm(register → accumulator)                          │
 │                                                             │
 │     # 推进循环缓冲指针                                       │
@@ -191,9 +191,9 @@ V5 的 kernel 分为三个明确的阶段：
 ├─────────────────────────────────────────────────────────────┤
 │ Drain（排空）                                               │
 │                                                             │
-│   wait_group(0)    # 等待所有剩余 cp.async 完成             │
+│   wait_group(0)    # 等待所有剩余 cp.async 完成              │
 │   sync_threads()                                            │
-│   注: drain 不做任何计算，最后几个 tile 在 mainloop 中算    │
+│   注: drain 不做任何计算，最后几个 tile 在 mainloop 中算       │
 └─────────────────────────────────────────────────────────────┘
 ```
 

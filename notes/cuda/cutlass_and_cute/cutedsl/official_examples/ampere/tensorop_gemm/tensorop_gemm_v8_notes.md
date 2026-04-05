@@ -418,7 +418,7 @@ else:
 
 ### 3.5 完整差异对照
 
-```
+
 文件对比 V7 vs V8:
 
 位置               | V7               | V8
@@ -434,7 +434,7 @@ kernel 主体        | 顶层缩进         | else 分支缩进（+1 级）
 kernel 计算逻辑    | Step 1-13        | Step 1-13（完全不变）
 
 代码行数变化: +约 20 行
-```
+
 
 ---
 
@@ -520,7 +520,7 @@ GPU 的实际调度（假设 8 个 SM 同时并发）:
 
 至此，V8 完成了从 V1 到完整版的所有优化。让我们回顾整个优化栈：
 
-```
+
 V1: 基础 Tensor Core GEMM
   ├── MMA 指令: m16n8k16（Tensor Core）
   ├── Tiled MMA: 4 warps (2×2×1 atom layout)
@@ -548,7 +548,7 @@ V7: 谓词系统 + SMEM Epilogue（支持任意矩阵尺寸）
 
 V8: Threadblock Rasterization（提升 L2 Cache 命中率）
   └── raster_tile(), raster_factor, remap_grid, Early Exit
-```
+
 
 **与原版 `tensorop_gemm.py` 的最终对比**：
 
