@@ -52,6 +52,10 @@ import math
 
 import torch
 
+from cutlass_workarounds import install_cutlass_dsl_workarounds
+
+install_cutlass_dsl_workarounds()
+
 import cutlass
 import cutlass.cute as cute
 import cutlass.torch as cutlass_torch
@@ -62,6 +66,13 @@ class TensorOpGemmV2:
     """V2: 在 V1 基础上加入 Swizzle SMEM 布局, 消除 bank conflict。"""
 
     def __init__(self):
+        assert False, (
+            "TensorOpGemmV2 is disabled in this environment: "
+            "the current nvidia-cutlass-dsl/CUDA combination crashes when "
+            "compiling the swizzled SMEM + non-ldmatrix path. "
+            "Use V3+ for profiling, or revisit V2 after the DSL/compiler issue "
+            "is resolved."
+        )
         # ---- 数据类型 ---- (和 V1 完全一样)
         self.ab_dtype = cutlass.Float16
         self.c_dtype = cutlass.Float16
@@ -385,7 +396,7 @@ class TensorOpGemmV2:
         tBgB = thr_copy_B.partition_S(gB)
         tBsB = thr_copy_B.partition_D(sB)
 
-        # Step 4: MMA 线程分区和累加器分配 (和 V1 一样)
+        # Step 4: MMA 线程分区和累加器分配
         thr_mma = tiled_mma.get_slice(tidx)
 
         tCsA = thr_mma.partition_A(sA)       # partition_A 自动理解 Swizzle
@@ -397,10 +408,40 @@ class TensorOpGemmV2:
         tCrC = tiled_mma.make_fragment_C(tCgC)
         tCrC.fill(0.0)
 
+        # =================================================================
+        # Step 5: 为 SMEM→Register 构造通用 copy 视图
+        #
+        # 注意：理论上 V2 想展示的是 "autovec_copy + swizzle"。
+        # 但当前 cutlass-dsl 版本里，autovec_copy 不能直接处理
+        # ComposedLayout（swizzled SMEM），会在内部访问 .stride 时失败。
+        #
+        # 因此这里改用 "通用 Copy + retile" 的方式：
+        #   1. 仍然不使用 ldmatrix（那是 V3 的主题）
+        #   2. 只是在软件层面显式构造一个和 MMA 对齐的 copy 视图
+        #   3. 这样既保留 V2 的核心目标（只考察 swizzle 布局带来的变化），
+        #      又能兼容当前 DSL 版本
+        # =================================================================
+        atom_copy_s2r_A = cute.make_copy_atom(
+            cute.nvgpu.CopyUniversalOp(), self.ab_dtype
+        )
+        atom_copy_s2r_B = cute.make_copy_atom(
+            cute.nvgpu.CopyUniversalOp(), self.ab_dtype
+        )
+        tiled_copy_s2r_A = cute.make_tiled_copy_A(atom_copy_s2r_A, tiled_mma)
+        tiled_copy_s2r_B = cute.make_tiled_copy_B(atom_copy_s2r_B, tiled_mma)
+
+        thr_copy_s2r_A = tiled_copy_s2r_A.get_slice(tidx)
+        thr_copy_s2r_B = tiled_copy_s2r_B.get_slice(tidx)
+
+        tCsA_copy_view = thr_copy_s2r_A.partition_S(sA)
+        tCsB_copy_view = thr_copy_s2r_B.partition_S(sB)
+        tCrA_copy_view = thr_copy_s2r_A.retile(tCrA)
+        tCrB_copy_view = thr_copy_s2r_B.retile(tCrB)
+
         k_tile_count = cute.size(gA, mode=[2])
         num_k_block = cute.size(tCrA, mode=[2])
 
-        # Step 5: Mainloop (和 V1 一样)
+        # Step 6: Mainloop
         for k_tile in range(k_tile_count):
             # GMEM → SMEM (同步拷贝, 写入时自动应用 Swizzle)
             cute.copy(
@@ -417,13 +458,15 @@ class TensorOpGemmV2:
 
             # SMEM → Register → MMA (读取时自动从 Swizzled 地址加载)
             for k_block in range(num_k_block):
-                cute.autovec_copy(
-                    tCsA[None, None, k_block],
-                    tCrA[None, None, k_block],
+                cute.copy(
+                    tiled_copy_s2r_A,
+                    tCsA_copy_view[None, None, k_block],
+                    tCrA_copy_view[None, None, k_block],
                 )
-                cute.autovec_copy(
-                    tCsB[None, None, k_block],
-                    tCrB[None, None, k_block],
+                cute.copy(
+                    tiled_copy_s2r_B,
+                    tCsB_copy_view[None, None, k_block],
+                    tCrB_copy_view[None, None, k_block],
                 )
                 cute.gemm(
                     tiled_mma,

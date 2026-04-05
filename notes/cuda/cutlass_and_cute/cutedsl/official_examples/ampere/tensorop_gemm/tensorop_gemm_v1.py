@@ -38,6 +38,10 @@ import argparse
 
 import torch
 
+from cutlass_workarounds import install_cutlass_dsl_workarounds
+
+install_cutlass_dsl_workarounds()
+
 import cutlass
 import cutlass.cute as cute
 from cutlass.cute.runtime import from_dlpack

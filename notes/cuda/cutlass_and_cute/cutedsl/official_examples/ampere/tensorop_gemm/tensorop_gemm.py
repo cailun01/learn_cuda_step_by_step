@@ -32,6 +32,10 @@ from typing import Tuple, Type
 
 import torch
 
+from cutlass_workarounds import install_cutlass_dsl_workarounds
+
+install_cutlass_dsl_workarounds()
+
 import cutlass
 import cutlass.cute as cute
 import cutlass.cute.testing as testing

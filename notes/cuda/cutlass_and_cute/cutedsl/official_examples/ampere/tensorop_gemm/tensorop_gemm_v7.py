@@ -59,6 +59,10 @@ import math
 
 import torch
 
+from cutlass_workarounds import install_cutlass_dsl_workarounds
+
+install_cutlass_dsl_workarounds()
+
 import cutlass
 import cutlass.cute as cute
 import cutlass.torch as cutlass_torch
