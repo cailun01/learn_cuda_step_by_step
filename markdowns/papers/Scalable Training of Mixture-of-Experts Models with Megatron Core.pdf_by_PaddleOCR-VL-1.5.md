@@ -1117,11 +1117,9 @@ In MoE training, CPU overhead often becomes the dominant performance bottleneck.
 
 Three trends amplify this in modern training:
 
-• Faster GPUs: As kernel execution speeds increase, less time remains to overlap CPU work, making CPU overhead increasingly visible.
-
-• MoE complexity: MoE models add substantial complexity to FFN layers—routers, dispatch, Grouped GEMMs, and combine operations—yielding many small kernels beyond the GEMMs themselves and thus substantial CPU overhead.
-
-• Reduced-precision training: Extra quantization kernels, especially in fine-grained MoE where operation count scales with the number of experts.
++ Faster GPUs: As kernel execution speeds increase, less time remains to overlap CPU work, making CPU overhead increasingly visible.
++ MoE complexity: MoE models add substantial complexity to FFN layers—routers, dispatch, Grouped GEMMs, and combine operations—yielding many small kernels beyond the GEMMs themselves and thus substantial CPU overhead.
++ Reduced-precision training: Extra quantization kernels, especially in fine-grained MoE where operation count scales with the number of experts.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//eead6fd2-5f80-4ef5-93ae-e161b5c528f1/markdown_3/imgs/img_in_image_box_221_392_971_554.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A21%3A03Z%2F-1%2F%2F3158ad6a8472b784083bce3147e2cba5c7ef5a46406afd01b99e499fe372a564" alt="Image" width="62%" /></div>
 
@@ -1134,7 +1132,7 @@ Three trends amplify this in modern training:
 
 Figure 22 shows the large CPU overhead and the resulting GPU bubbles in a traditional execution pipeline, revealing large gaps between GPU kernels. This clearly indicates that the CPU cannot launch kernels fast enough to keep the GPU fully utilized, a phenomenon known as CPU overhead or host-boundedness. CUDA Graphs address this by capturing a sequence of GPU kernels into a replayable graph during an initial iteration [66, 67]. Subsequent iterations issue a single Graph Launch call, largely bypassing per-op Python/framework overhead and per-kernel launch overhead, thereby reducing CPU-side latency.
 
-However, CUDA Graphs require all captured operations to have static, predetermined shapes. Dynamic shapes or control flow cause graph capture to fail. This creates a fundamental tension with MoE, where token counts per expert vary dynamically. The next paragraph describes Megatron-Core's two CUDA Graph modes—full CUDA Graphs and layer-wise CUDA Graphs—and how they address this dynamic-shape constraint in MoE.
+However, CUDA Graphs require all captured operations to have **static, predetermined shapes**. Dynamic shapes or control flow cause graph capture to fail. This creates a fundamental tension with MoE, where token counts per expert vary dynamically. The next paragraph describes Megatron-Core's two CUDA Graph modes—full CUDA Graphs and layer-wise CUDA Graphs—and how they address this dynamic-shape constraint in MoE.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//eead6fd2-5f80-4ef5-93ae-e161b5c528f1/markdown_3/imgs/img_in_image_box_159_1150_1040_1294.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A21%3A03Z%2F-1%2F%2Fbab1a1d0f938847cfa19c85b904e632545060ed73c60459a3115bdeb80443266" alt="Image" width="73%" /></div>
 
@@ -1142,9 +1140,7 @@ However, CUDA Graphs require all captured operations to have static, predetermin
 <div style="text-align: center;"><div style="text-align: center;">Figure 23: Full versus layer-wise CUDA Graphs in one training iteration (three layers, two microbatches).</div> </div>
 
 
-Full CUDA Graphs vs Layer-wise CUDA Graphs As shown in figure 23, two types of CUDA Graphs are supported in Megatron-Core: full CUDA Graphs and layer-wise CUDA Graphs. Full CUDA Graphs, also noted as full-iteration CUDA Graphs, capture the entire forward-backward pass into a single CUDA Graph. This is only supported for dense or MoE models using token dropping with padding, which means each expert has a fixed receiving capacity; tokens exceeding capacity are dropped, and inputs are padded to ensure constant tensor
-
-shapes. With all shapes static, the whole iteration can be graphed, maximizing CPU overhead reduction. As for dropless MoE models such as DeepSeek-V3, where no routed tokens can be dropped, full CUDA Graphs are not feasible because the number of tokens assigned to each expert varies dynamically based on routing decisions. Expert GEMM shapes change from iteration to iteration, violating the static-shape requirement. Additionally, device-host synchronization is required to retrieve per-expert token counts for dispatching. Section 4.3.7 describes our effort to overcome the dynamic dispatching and synchronization issues so that the full CUDA Graphs can also be applied to dropless MoE. Alternatively, here we introduce a simpler method based on layer-wise CUDA Graphs, called partial CUDA Graphs.
+**Full CUDA Graphs vs Layer-wise CUDA Graphs** As shown in figure 23, two types of CUDA Graphs are supported in Megatron-Core: full CUDA Graphs and layer-wise CUDA Graphs. Full CUDA Graphs, also noted as full-iteration CUDA Graphs, capture the entire forward-backward pass into a single CUDA Graph. This is only supported for dense or MoE models using **token dropping with padding**, which means each expert has a fixed receiving capacity; tokens exceeding capacity are dropped, and inputs are padded to ensure constant tensor shapes. With all shapes static, the whole iteration can be graphed, maximizing CPU overhead reduction. As for dropless MoE models such as DeepSeek-V3, where no routed tokens can be dropped, full CUDA Graphs are not feasible because the number of tokens assigned to each expert varies dynamically based on routing decisions. Expert GEMM shapes change from iteration to iteration, violating the static-shape requirement. Additionally, device-host synchronization is required to retrieve per-expert token counts for dispatching. Section 4.3.7 describes our effort to overcome the dynamic dispatching and synchronization issues so that the full CUDA Graphs can also be applied to dropless MoE. Alternatively, here we introduce a simpler method based on layer-wise CUDA Graphs, called partial CUDA Graphs.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//eead6fd2-5f80-4ef5-93ae-e161b5c528f1/markdown_4/imgs/img_in_image_box_315_416_880_1115.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A21%3A04Z%2F-1%2F%2Fc1a2fb4a36de32ba085fa3272cfc6bee673d46b1924d1eadfac061944c8ad030" alt="Image" width="47%" /></div>
 
@@ -1152,27 +1148,20 @@ shapes. With all shapes static, the whole iteration can be graphed, maximizing C
 <div style="text-align: center;"><div style="text-align: center;">Figure 24: Partial CUDA Graphs capture static components (attention, shared experts, router, preprocessing) while leaving dynamic expert computation outside the graph.</div> </div>
 
 
-Layer-wise CUDA Graphs capture each transformer layer separately. As with full CUDA Graphs, capturing an entire transformer layer still runs into dynamic shapes in the MoE part. Partial CUDA Graphs avoid this by capturing only the static components of each layer while leaving dynamic parts outside the graph, yielding large performance gains for dropless MoE even without capturing the full model. In a dropless MoE layer:
+Layer-wise CUDA Graphs capture each transformer layer separately. As with full CUDA Graphs, capturing an entire transformer layer still runs into dynamic shapes in the MoE part. Partial CUDA Graphs avoid this by capturing only the **static components** of each layer while leaving dynamic parts outside the graph, yielding large performance gains for dropless MoE even without capturing the full model. In a dropless MoE layer:
 
-• Static components (can be graphed):
++ **Static components** (can be graphed):
 
-o Attention layers (process a fixed number of tokens)
+    + Attention layers (process a fixed number of tokens)
+    + Router computation (fixed input/output shapes)
+    + Expert Parallelism (EP) preprocessing (static permutation metadata)
+    + Shared experts (if present, process all tokens with fixed shapes)
+    + MLP layers in dense transformer blocks
 
-o Router computation (fixed input/output shapes)
-
-☐ Expert Parallelism (EP) preprocessing (static permutation metadata)
-
-☐ Shared experts (if present, process all tokens with fixed shapes)
-
-o MLP layers in dense transformer blocks
-
-• Dynamic components (cannot be graphed):
-
-☐ Token dispatch (from fixed shape to dynamic shape)
-
-☐ Expert GEMM operations (dynamic M dimension based on token assignment)
-
-☐ Token combine (from dynamic shape to fixed shape)
++ **Dynamic components** (cannot be graphed):
+    + Token dispatch (from fixed shape to dynamic shape)
+    + Expert GEMM operations (dynamic M dimension based on token assignment)
+    + Token combine (from dynamic shape to fixed shape)
 
 Partial CUDA Graphs capture the static portions of each layer independently, leaving routed expert computation to execute normally. As shown in figure 24, the forward path of each transformer layer is split into several “scopes”, and the user can choose which scopes to graph. With the "attn+moe_router+moe_preprocess" scopes enabled, one graph captures all static components before the dispatching operation for that layer: attention, router (projection, top-k selection, and auxiliary loss computation), and EP preprocessing (token metadata calculation and permutation). A shared expert, if present, is also captured in this graph. This approach eliminates CPU overhead while preserving correctness by allowing dynamic expert computation to execute with varying shapes. Despite not capturing the entire model, this achieves significant performance gains.
 
@@ -1184,7 +1173,7 @@ Partial CUDA Graphs capture the static portions of each layer independently, lea
 
 Megatron-Core has been extensively adapted so that CUDA Graphs work correctly with key features like Multi-Token Prediction (MTP), EP communication overlapping, fine-grained offloading and checkpointing, and flexible PP layouts. Nsight Systems profiling with partial CUDA Graphs enabled shows greatly reduced CPU overhead (figure 25). The remaining CPU overhead is primarily confined to the region between token dispatch and combine operations, which cannot be graphed due to their dynamic nature. See Section 4.3.7 for more details on how to address this remaining bottleneck by making the whole layer graphable.
 
-Memory Optimizations for CUDA Graphs   CUDA Graphs add memory overhead from three sources:
+**Memory Optimizations for CUDA Graphs**   CUDA Graphs add memory overhead from three sources:
 
 1. Graph structure: Memory for storing the graph topology (typically negligible).
 
@@ -1194,26 +1183,22 @@ Memory Optimizations for CUDA Graphs   CUDA Graphs add memory overhead from thre
 
 If not carefully optimized, partial CUDA Graphs would incur much higher memory overhead from the above three sources. Megatron-Core and Transformer Engine implement several optimizations to minimize this overhead:
 
-Reducing the number of graphs. With pipeline parallelism (PP), each microbatch requires a dedicated CUDA Graph. The reason is that if microbatches share a graph, microbatch  $ i+1 $'s forward pass will overwrite the
+*Reducing the number of graphs*. With pipeline parallelism (PP), **each microbatch** requires a dedicated CUDA Graph. The reason is that if microbatches share a graph, microbatch  $ i+1 $'s forward pass will overwrite the saved context before microbatch i's backward pass executes, causing memory corruption (figure 26). This results in  $ L \times M \times 2 $ graphs in total (where L = layers per GPU, M = microbatches,  $ \times 2 $ for forward/backward).
 
-saved context before microbatch i's backward pass executes, causing memory corruption (figure 26). This results in  $ L \times M \times 2 $ graphs in total (where L = layers per GPU, M = microbatches,  $ \times 2 $ for forward/backward).
-
-On the contrary, if PP is not used, microbatches can share the same graph, reducing the count to  $ L \times 2 $. To enable graph sharing, an is_first_microbatch GPU flag is introduced to control microbatch-specific behaviors within the shared graph, e.g., quantization that runs only on the first microbatch. Setting this flag to 0 or 1 before replay causes the captured quantization kernel to be skipped or executed as needed.
+On the contrary, if PP is not used, microbatches can share the same graph, reducing the count to  $ L \times 2 $. To enable graph sharing, an `is_first_microbatch` GPU flag is introduced to control microbatch-specific behaviors within the shared graph, e.g., quantization that runs only on the first microbatch. Setting this flag to 0 or 1 before replay causes the captured quantization kernel to be skipped or executed as needed.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//5bb8575a-1b88-421d-ba2b-d1a61df975b1/markdown_1/imgs/img_in_image_box_186_377_1004_734.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A20%3A39Z%2F-1%2F%2F9a5029a626ec9521c88c1f43451c837555d3c1e1240e6f3482ac8390a78d818d" alt="Image" width="68%" /></div>
 
 
-Figure 26: Why Pipeline Parallelism prevents CUDA Graphs from being shared across microbatches. With PP (top): Execution is interleaved—multiple forward passes run before any backward pass. If microbatches share a graph, F_mb1 overwrites saved context of F_mb0 before B_mb0 uses it, causing memory corruption. Each
+Figure 26: Why Pipeline Parallelism prevents CUDA Graphs from being shared across microbatches. **With PP** (top): Execution is interleaved—multiple forward passes run before any backward pass. If microbatches share a graph, F_mb1 overwrites saved context of F_mb0 before B_mb0 uses it, causing memory corruption. Each microbatch needs its own graph  $ (L \times M \times 2 $ graphs total). **Without PP** (bottom): Execution is sequential—each microbatch completes (forward+backward) before the next starts. Context is consumed before being overwritten, so microbatches can safely share graphs (only  $ L \times 2 $ graphs total).
 
-microbatch needs its own graph  $ (L \times M \times 2 $ graphs total). Without PP (bottom): Execution is sequential—each microbatch completes (forward+backward) before the next starts. Context is consumed before being overwritten, so microbatches can safely share graphs (only  $ L \times 2 $ graphs total).
+*Pool sharing*. Although graphed and non-graphed operations require separate memory pools, all graphs can share one pool when captured in execution order. Transformer Engine's `make_graphed_callables()` API accepts an _order argument that specifies the inter-microbatch scheduling, allowing sequential capture with correct pool sharing.
 
-Pool sharing. Although graphed and non-graphed operations require separate memory pools, all graphs can share one pool when captured in execution order. Transformer Engine's make_graphed_callables() API accepts an _order argument that specifies the inter-microbatch scheduling, allowing sequential capture with correct pool sharing.
-
-Buffer reuse. Static input/output buffers can be reused across graphs according to the PP execution order. Once a microbatch finishes its backward pass of a layer, its forward buffers and backward input buffer become available for the next forward and backward graphs to reuse. Only the backward output buffer must be kept until the data is sent to the next PP stage.
+*Buffer reuse*. Static input/output buffers can be reused across graphs according to the PP execution order. Once a microbatch finishes its backward pass of a layer, its forward buffers and backward input buffer become available for the next forward and backward graphs to reuse. Only the backward output buffer must be kept until the data is sent to the next PP stage.
 
 With these memory optimizations, we achieve 10% end-to-end speedup with about 7 GB extra memory on DeepSeek-V3 GB200 training.
 
-The Remaining Problem: Dynamic Expert Computation Full CUDA Graphs do not support dropless MoE. Partial CUDA Graphs eliminate CPU overhead for static components, but the dynamic expert computation region remains outside the graph. Is there any way we could make CUDA Graphs cover the dynamic part? There are at least two challenges we must solve to achieve this:
+**The Remaining Problem: Dynamic Expert Computation** Full CUDA Graphs do not support dropless MoE. Partial CUDA Graphs eliminate CPU overhead for static components, but the dynamic expert computation region remains outside the graph. Is there any way we could make CUDA Graphs cover the dynamic part? There are at least two challenges we must solve to achieve this:
 
 1. Dynamic shapes require host-device synchronization: The host must query per-expert token counts from the GPU to launch token dispatching and Grouped GEMMs.
 
@@ -1227,31 +1212,25 @@ While kernel fusion and CUDA Graphs help reduce host overhead, dropless MoE intr
 
 In dropless MoE, token counts received by each EP rank vary dynamically based on routing decisions. The router generates this shape information on the GPU, but the host needs it to launch subsequent operations and allocate memory. Obtaining this information requires a device-to-host copy and synchronization, placing the CPU on the critical path and preventing CUDA Graphs capturing of the dynamic portions. To enable sync-free MoE for dropless training with dynamic routing, there are two fundamental challenges:
 
-Challenge 1: Kernel launch without knowing the actual problem size. Conventionally, many GPU operators assume that (dynamic) shape information is available on the host. The host-side code determines launch configurations, such as grid size and tile size, as well as the amount of work the kernel must perform based on the shape information obtained at run time. In dropless MoE, this creates a host-device synchronization point: the host must query per-expert token counts from the device before launching Grouped GEMM or communication kernels. To tackle this issue, the GPU kernels handling dynamic shapes need to be redesigned. We developed device-initiated GPU kernels, including device-initiated Grouped GEMM and sync-free dispatch with HybridEP.
+**Challenge 1: Kernel launch without knowing the actual problem size**. Conventionally, many GPU operators assume that (dynamic) shape information is available on the host. The host-side code determines launch configurations, such as grid size and tile size, as well as the amount of work the kernel must perform based on the shape information obtained at run time. In dropless MoE, this creates a host-device synchronization point: the host must query per-expert token counts from the device before launching Grouped GEMM or communication kernels. To tackle this issue, the GPU kernels handling dynamic shapes need to be redesigned. We developed device-initiated GPU kernels, including device-initiated Grouped GEMM and sync-free dispatch with HybridEP.
 
-Challenge 2: Memory allocation without knowing the actual size. Sync-free execution means the size of buffers needs to be pre-determined on the host. To avoid token overflow, buffers often need to be over-sized, e.g., based on the worst-case size to accommodate the case where all tokens are routed to the same expert. This over-provisioning, however, leads to severe memory fragmentation: if the actual token distribution is balanced, the vast majority of the preallocated memory remains unused, yet it cannot be reclaimed by other operations within the graph. The worst-case buffer potentially requires  $ O(\text{EP\_size}) $ times more memory than the actual working set.
+**Challenge 2: Memory allocation without knowing the actual size**. Sync-free execution means the size of buffers needs to be pre-determined on the host. To avoid token overflow, buffers often need to be over-sized, e.g., based on the worst-case size to accommodate the case where all tokens are routed to the same expert. This over-provisioning, however, leads to severe memory fragmentation: if the actual token distribution is balanced, the vast majority of the preallocated memory remains unused, yet it cannot be reclaimed by other operations within the graph. The worst-case buffer potentially requires  $ O(\text{EP\_size}) $ times more memory than the actual working set.
 
-This memory fragmentation can be mitigated through two complementary strategies: reducing load imbalance so that worst-case provisioning is closer to actual usage, and dynamic memory management within the CUDA Graph to reclaim unused buffer space. ECHO employs the first strategy by dynamically cloning popular experts on underutilized ranks, reducing the variance in per-rank token counts and thus the gap between worst-case and average memory requirements. Paged Stashing adopts the second strategy by enabling fine-grained memory management within CUDA Graph, allowing unused portions of preallocated buffers to be repurposed for other operations. ECHO and Paged Stashing are detailed below.
+This memory fragmentation can be mitigated through two complementary strategies: reducing load imbalance so that worst-case provisioning is closer to actual usage, and dynamic memory management within the CUDA Graph to reclaim unused buffer space. **ECHO** employs the first strategy by dynamically cloning popular experts on underutilized ranks, reducing the variance in per-rank token counts and thus the gap between worst-case and average memory requirements. **Paged Stashing** adopts the second strategy by enabling fine-grained memory management within CUDA Graph, allowing unused portions of preallocated buffers to be repurposed for other operations. ECHO and Paged Stashing are detailed below.
 
-Device-Initiated GPU Kernels To eliminate the mandatory host-device synchronization required by conventional host-initiated GPU operators, kernels must be device-initiated. This requires three things:
-
-i. The GPU kernel needs to read shape information from GPU memory and use it to guide the computation.
-
-ii. The GPU kernel needs to decouple the actual amount of work it performs, which is only known at runtime, from its static launch configuration.
-
-iii. The GPU kernel needs to skip unnecessary computation, such as operations on padded data.
+**Device-Initiated GPU Kernels** To eliminate the mandatory host-device synchronization required by conventional host-initiated GPU operators, kernels must be device-initiated. This requires three things:
+1. The GPU kernel needs to read shape information from GPU memory and use it to guide the computation.
+2. The GPU kernel needs to decouple the actual amount of work it performs, which is only known at runtime, from its static launch configuration.
+3. The GPU kernel needs to skip unnecessary computation, such as operations on padded data.
 
 To satisfy these requirements, existing kernels must be redesigned. The Grouped GEMM kernel and HybridEP kernel serve as two concrete examples below.
 
-Device-Initiated Grouped GEMM. As discussed in Section 4.3.2, TE offers two Grouped GEMM implementa-
+**Device-Initiated Grouped GEMM**. As discussed in Section 4.3.2, TE offers two Grouped GEMM implementations: the multi-stream cuBLASLt GEMMs and the CUTLASS Grouped GEMM. Both are host-initiated. They require a CPU-side list of per-expert token counts to determine each GEMM's shape and launch configuration, creating a host-device synchronization barrier. To eliminate this, TE introduces device-initiated Grouped GEMM, which reads shape information directly from device memory. Two implementations are provided:
 
-tions: the multi-stream cuBLASLt GEMMs and the CUTLASS Grouped GEMM. Both are host-initiated. They require a CPU-side list of per-expert token counts to determine each GEMM's shape and launch configuration, creating a host-device synchronization barrier. To eliminate this, TE introduces device-initiated Grouped GEMM, which reads shape information directly from device memory. Two implementations are provided:
+1. **cuBLASLt Grouped GEMM**. Since CUDA 13.1, cuBLASLt Grouped GEMM supports passing matrix shapes as device arrays. This implementation includes built-in heuristics for selecting optimal kernel configurations, now covering various precisions and scaling modes across recent CUDA releases.
+2. **cuteDSL Grouped GEMM with Fused Activation and Quantization**. In the cuteDSL-based implementation, the SwiGLU activation can be fused into the epilogue stage, and for FP8 training, quantization can also be fused. While current support is limited to specific precisions and fusion patterns, ongoing development continues to expand coverage across new configurations.
 
-i. cuBLASLt Grouped GEMM. Since CUDA 13.1, cuBLASLt Grouped GEMM supports passing matrix shapes as device arrays. This implementation includes built-in heuristics for selecting optimal kernel configurations, now covering various precisions and scaling modes across recent CUDA releases.
-
-ii. cuteDSL Grouped GEMM with Fused Activation and Quantization. In the cuteDSL-based implementation, the SwiGLU activation can be fused into the epilogue stage, and for FP8 training, quantization can also be fused. While current support is limited to specific precisions and fusion patterns, ongoing development continues to expand coverage across new configurations.
-
-Sync-Free Dispatch with HybridEP. HybridEP, introduced in Section 4.2.2, provides an efficient implementation of MoE communication and also plays an important role in sync-free MoE. After each dispatch and permutation, the number of tokens received by a given rank is dynamic, normally requiring synchronization to obtain buffer sizes. By estimating an upper bound and passing it to HybridEP, the dispatcher can pre-allocate output buffers according to this bound, eliminating all synchronizations at the cost of additional GPU memory.
+**Sync-Free Dispatch with HybridEP**. HybridEP, introduced in Section 4.2.2, provides an efficient implementation of MoE communication and also plays an important role in sync-free MoE. After each dispatch and permutation, the number of tokens received by a given rank is dynamic, normally requiring synchronization to obtain buffer sizes. By estimating an upper bound and passing it to HybridEP, the dispatcher can pre-allocate output buffers according to this bound, eliminating all synchronizations at the cost of additional GPU memory.
 
 Even with device-initiated kernels, worst-case buffer allocation wastes memory. Two complementary strategies address this: ECHO reduces load imbalance so worst-case provisioning approaches actual usage, while Paged Stashing enables fine-grained memory management to reclaim unused buffer space.
 
@@ -1259,20 +1238,20 @@ Even with device-initiated kernels, worst-case buffer allocation wastes memory. 
 
 Load imbalance is inherent in MoE: popular experts receive far more tokens than others, creating two problems. First, EP ranks hosting hot experts become compute bottlenecks, causing other ranks to wait at synchronization points. Second, high load variance means worst-case buffer provisioning wastes significant memory compared to actual usage. ECHO addresses both by dynamically cloning hot experts to spare slots on underutilized ranks.
 
+
+<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//5bb8575a-1b88-421d-ba2b-d1a61df975b1/markdown_4/imgs/img_in_image_box_193_243_997_791.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A20%3A42Z%2F-1%2F%2Fe8b07211a394e8fa414267891f094cd9a6e68cd34884d13077c2855e73d42b09" alt="Image" width="67%" /></div>
+
+
+<div style="text-align: center;"><div style="text-align: center;">Figure 27: ECHO workflow for forward and backward passes. The planner generates routing and hot expert maps. Expert Dispatch clones hot expert weights to spare slots; Expert Gradient Dispatch reduces gradients back to home experts.</div> </div>  
+
+
 Figure 27 illustrates the ECHO workflow. In the forward pass, the ECHO planner identifies hot experts and generates two outputs: a hot expert map indicating which experts to clone to which spare slots, and an updated routing map redirecting overflow tokens to clones. Expert Dispatch copies hot expert weights to spare slots via HybridEP-based sync-free communication; Token Dispatch routes tokens to both home and cloned experts; expert computation proceeds on all experts. In the backward pass, Expert Gradient Dispatch collects gradients from clones and reduces them to home experts, ensuring consistency. Cloned experts are discarded after computation to save memory.
 
 Cloning experts for training is much more expensive than for inference: each cloned expert requires weight communication during forward and gradient reduction during backward to ensure consistency. Cloning all hot experts to all spare slots would maximize load balance but introduce excessive communication overhead. The goal of the ECHO planner is to minimize the number of expert clones while achieving sufficient load balance. It computes the spillover for each expert (tokens exceeding the average load per EP rank) and the spare capacity on each rank (available capacity below average). Using a bin-packing algorithm, the planner efficiently matches spillover tokens to spare capacity, determining which specific experts to clone and to which ranks, producing the hot expert map and routing map with minimal cloning overhead.
 
 ECHO provides two key benefits: (1) reduced memory fragmentation for CUDA Graphs, since reducing load variance across EP ranks makes worst-case buffer sizing closer to actual usage, enabling smaller static buffers; and (2) improved compute efficiency, since balanced workloads reduce the straggler problem, improving overall GPU utilization.
 
-Forward
 
-Backward
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//5bb8575a-1b88-421d-ba2b-d1a61df975b1/markdown_4/imgs/img_in_image_box_193_243_997_791.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A20%3A42Z%2F-1%2F%2Fe8b07211a394e8fa414267891f094cd9a6e68cd34884d13077c2855e73d42b09" alt="Image" width="67%" /></div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 27: ECHO workflow for forward and backward passes. The planner generates routing and hot expert maps. Expert Dispatch clones hot expert weights to spare slots; Expert Gradient Dispatch reduces gradients back to home experts.</div> </div>
 
 
 ##### Paged Stashing. $ ^{3} $
@@ -1295,20 +1274,20 @@ To minimize overhead, Paged Stashing overlaps memory transfers with computation 
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>FORWARD PASS (STASH)</td><td style='text-align: center; word-wrap: break-word;'>BACKWARD PASS (RELOAD)</td></tr><tr><td rowspan="2">Compute Stream</td><td style='text-align: center; word-wrap: break-word;'>Forward Layer N</td><td style='text-align: center; word-wrap: break-word;'>Forward Layer  $ N+1 $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Overlap</td><td style='text-align: center; word-wrap: break-word;'>Latency hidden</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Stash Stream</td><td style='text-align: center; word-wrap: break-word;'>Stash Layer N\ntmp buffer to stash buffer</td><td style='text-align: center; word-wrap: break-word;'>Reload Layer N\ntash buffer to tmp buffer</td></tr></table>
+<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>FORWARD PASS (STASH)</td><td style='text-align: center; word-wrap: break-word;'>BACKWARD PASS (RELOAD)</td></tr><tr><td rowspan="2">Compute Stream</td><td style='text-align: center; word-wrap: break-word;'>Forward Layer N</td><td style='text-align: center; word-wrap: break-word;'>Forward Layer  $ N+1 $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Overlap</td><td style='text-align: center; word-wrap: break-word;'>Latency hidden</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Stash Stream</td><td style='text-align: center; word-wrap: break-word;'>Stash Layer N tmp buffer to stash buffer</td><td style='text-align: center; word-wrap: break-word;'>Reload Layer N tash buffer to tmp buffer</td></tr></table>
 
-<div style="text-align: center;"><div style="text-align: center;">Figure 29: Paged Stashing stream overlap. Forward pass: After Layer N computes, its activations are stashed (copied from tmp buffer to paged stashing buffer) on a dedicated Pack stream while Layer N+1 computes on the main Compute stream—the stash is completely overlapped. Backward pass: Activations for Layer N are pre-fetched (reloaded from stashing buffer to tmp buffer) on the Unpack stream before Layer N backward starts, hiding reload latency.</div> </div>
+<div style="text-align: center;"><div style="text-align: center;">Figure 29: Paged Stashing stream overlap. <b>Forward pass</b>: After Layer N computes, its activations are stashed (copied from tmp buffer to paged stashing buffer) on a dedicated Pack stream while Layer N+1 computes on the main Compute stream—the stash is completely overlapped. <b>Backward pass</b>: Activations for Layer N are pre-fetched (reloaded from stashing buffer to tmp buffer) on the Unpack stream before Layer N backward starts, hiding reload latency.</div> </div>
 
 
-Putting It Together: Full CUDA Graphs Coverage Together, these three techniques enable full CUDA Graphs coverage for dropless MoE, eliminating CPU overhead while preserving the flexibility of dynamic routing:
+**Putting It Together: Full CUDA Graphs Coverage** Together, these three techniques enable full CUDA Graphs coverage for dropless MoE, eliminating CPU overhead while preserving the flexibility of dynamic routing:
 
-- Device-initiated kernels remove host-device synchronization entirely by reading dynamic shapes directly from GPU memory, making all MoE operations capturable by CUDA Graphs.
++ Device-initiated kernels remove host-device synchronization entirely by reading dynamic shapes directly from GPU memory, making all MoE operations capturable by CUDA Graphs.
 
-• ECHO balances expert workloads across EP ranks, narrowing the gap between worst-case and actual buffer requirements. This enables smaller static allocations and mitigates the straggler problem that otherwise limits GPU utilization.
++ ECHO balances expert workloads across EP ranks, narrowing the gap between worst-case and actual buffer requirements. This enables smaller static allocations and mitigates the straggler problem that otherwise limits GPU utilization.
 
-• Paged Stashing reduces memory from  $ O(\text{layers} \times \text{worst\_case}) $ to  $ O(\text{worst\_case} + \text{actual\_total}) $ by sharing a single worst-case tmp buffer across layers and storing only actual activations in a paged stashing buffer.
++ Paged Stashing reduces memory from  $ O(\text{layers} \times \text{worst\_case}) $ to  $ O(\text{worst\_case} + \text{actual\_total}) $ by sharing a single worst-case tmp buffer across layers and storing only actual activations in a paged stashing buffer.
 
-Overhead. These benefits come with measured trade-offs. ECHO introduces extra communication for cloning hot experts in the forward pass and reducing their gradients in the backward pass; in practice, only a small fraction of experts are cloned (determined by the spillover above average load), so the additional communication remains modest relative to the standard all-to-all dispatch. Paged Stashing adds memory copy operations (stash in the forward pass, reload in the backward pass) and a persistent worst-case-sized tmp buffer with double-buffering overhead; these copies run on dedicated CUDA streams overlapped with layer computation, so the latency is largely hidden and the primary cost is additional memory bandwidth. Both overheads are relatively small compared to the gains from eliminating per-iteration host-device synchronization and enabling static memory planning with CUDA Graphs.
+**Overhead**. These benefits come with measured trade-offs. ECHO introduces extra communication for cloning hot experts in the forward pass and reducing their gradients in the backward pass; in practice, only a small fraction of experts are cloned (determined by the *spillover* above average load), so the additional communication remains modest relative to the standard all-to-all dispatch. Paged Stashing adds memory copy operations (stash in the forward pass, reload in the backward pass) and a persistent worst-case-sized tmp buffer with double-buffering overhead; these copies run on dedicated CUDA streams overlapped with layer computation, so the latency is largely hidden and the primary cost is additional memory bandwidth. Both overheads are relatively small compared to the gains from eliminating per-iteration host-device synchronization and enabling static memory planning with CUDA Graphs.
 
 #### 4.3.8. Summary
 
