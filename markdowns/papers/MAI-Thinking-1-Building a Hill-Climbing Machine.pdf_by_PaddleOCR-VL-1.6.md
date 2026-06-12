@@ -281,7 +281,7 @@ We do not use a single extraction method for all sources; instead, we apply diff
 
 where we use this approach, the LLM only ever chooses to keep or remove text from the original source text and is unable to add additional synthetic content to the output.
 
-• Training on raw content is used when further processing risks discarding important information. For example, Wikipedia's bespoke markup language, wikitext (MediaWiki, 2026), lacks mature tooling compared to HTML, and elements such as infoboxes are not always faithfully preserved by existing parsers. Although wikitext is roughly 3× more verbose, we find that training on the complete raw markup yields better results than relying on stripped-down conversions. For high-value, low-volume sources like Wikipedia, this tradeoff is well justified.
+- Training on raw content is used when further processing risks discarding important information. For example, Wikipedia's bespoke markup language, wikitext (MediaWiki, 2026), lacks mature tooling compared to HTML, and elements such as infoboxes are not always faithfully preserved by existing parsers. Although wikitext is roughly 3× more verbose, we find that training on the complete raw markup yields better results than relying on stripped-down conversions. For high-value, low-volume sources like Wikipedia, this tradeoff is well justified.
 
 #### 2.4.3 Deduplication
 
@@ -293,11 +293,11 @@ Given the importance of limiting redundancy, our pipeline incorporates multiple 
 
 - Boilerplate removal. Web HTML pages often contain repeated boilerplate text. Using line-occurrence statistics within and across documents, we remove elements such as headers, navigation bars, footers, sidebars, and redundant paragraphs introduced by parsing artifacts.
 
-• Exact duplicates. Identical content can appear multiple times due to republication across sites or repeated snapshots caused by system-level faults. We remove all exact byte-level and hash-level duplicates.
+- Exact duplicates. Identical content can appear multiple times due to republication across sites or repeated snapshots caused by system-level faults. We remove all exact byte-level and hash-level duplicates.
 
-• Fuzzy duplicates. We apply MinHash Locality-Sensitive Hashing (LSH) based fuzzy deduplication (Broder, 1997) with a similarity threshold of 0.8, following the configuration of Smith et al. (2022).
+- Fuzzy duplicates. We apply MinHash Locality-Sensitive Hashing (LSH) based fuzzy deduplication (Broder, 1997) with a similarity threshold of 0.8, following the configuration of Smith et al. (2022).
 
-• Templated web pages. Many sites generate pages from a shared template with only minor lexical variation (e.g., “calculator” web pages with raw arithmetic tables). We skeletonize each page to its most frequent tokens and perform fuzzy deduplication over these templates to eliminate large families of near-identical pages.
+- Templated web pages. Many sites generate pages from a shared template with only minor lexical variation (e.g., “calculator” web pages with raw arithmetic tables). We skeletonize each page to its most frequent tokens and perform fuzzy deduplication over these templates to eliminate large families of near-identical pages.
 
 - Semantic duplication. Documents produced independently can still be highly similar due to shared context or canonical problem formulations. This is especially common in code datasets, where well-known programming exercises recur across homework sets, exams, interviews, and competitions. Although authored independently, solutions often converge (e.g., standard traversals of a binary search tree). Such
 
@@ -317,11 +317,11 @@ The exact filtering and categorization strategy varies by source, since differen
 
 - Source-specific heuristics, such as web text-quality filters, OCR-artifact filters, math-aware filters for STEM content, and path- or content-based filters for generated code.
 
-• Learned classifiers, including fastText-style classifiers (Joulin et al., 2016) and embedding-based models for language, topic, educational value, educational level, quality, and other semantic attributes.
+- Learned classifiers, including fastText-style classifiers (Joulin et al., 2016) and embedding-based models for language, topic, educational value, educational level, quality, and other semantic attributes.
 
-• Prompted LLMs, used selectively for higher-value or more ambiguous decisions such as section-level extraction, quality judging, and nuanced topic labeling.
+- Prompted LLMs, used selectively for higher-value or more ambiguous decisions such as section-level extraction, quality judging, and nuanced topic labeling.
 
-• Manual exploration and labeling, used to identify failure modes, validate filtering precision, audit high-impact source categories, and construct training data for classifiers and LLM judges.
+- Manual exploration and labeling, used to identify failure modes, validate filtering precision, audit high-impact source categories, and construct training data for classifiers and LLM judges.
 
 Together, filtering and categorization transform processed source corpora into a structured collection of data buckets. Filtering improves data quality by removing low-value or problematic content, while categorization organizes the remaining corpus into interpretable dimensions that are useful for data mixture optimization. This structure enables controlled ablations across source families, quality tiers, topics, educational levels, languages, and source-specific formats. Further implementation details for each major source are provided in Appendix A.
 
@@ -359,7 +359,7 @@ The choice of datamix has a significant influence on the resulting model, and so
 
 - Multi-epoch effects. Datamixes cannot be evaluated in isolation: training horizons matter (Chen et al., 2026a). While tempting, placing high weight on high quality but small datasets can lead to diminishing returns when the training horizon is large, as the dataset ends up being consumed many times. In the worst case, this can lead to overfitting.
 
-• Compute cost. Training many models with various data mixes quickly becomes expensive, especially when trying to explore an extremely high dimensional search space.
+- Compute cost. Training many models with various data mixes quickly becomes expensive, especially when trying to explore an extremely high dimensional search space.
 
 #### 2.5.2 Forecasting-Based Approaches
 
@@ -369,7 +369,7 @@ We experimented with variants of these methods, sampling data mixtures based on 
 
 A case of scale dependence in practice. During our data-mixing experiments, we uncovered an empirical finding that challenged one of our core scaling assumptions: the idea that the relative ordering of two datamixes – which one yields better evaluation performance – is preserved as compute increases. This assumption, often referred to informally as the rank invariance hypothesis (Liu et al., 2025b), is appealing because it suggests that inexpensive small-scale experiments can reliably guide decisions for large-scale runs. However, we found this to not always be the case.
 
-In an earlier model generation, we sought to measure the sensitivity of coding and STEM reinforcement learning to pretraining data mixtures. We produced two candidate mixtures with different mixture optimization methods and weightings of our evaluations: a code-heavy-mix (approximately 50% code, predicted to be especially strong on our Coding category) and stem-heavy-mix (STEM data significantly upweighted, to target the STEM and Math categories). Intermediate scale verifications were run, followed
+In an earlier model generation, we sought to measure the sensitivity of coding and STEM reinforcement learning to pretraining data mixtures. We produced two candidate mixtures with different mixture optimization methods and weightings of our evaluations: a code-heavy-mix (approximately 50% code, predicted to be especially strong on our Coding category) and stem-heavy-mix (STEM data significantly upweighted, to target the STEM and Math categories). Intermediate scale verifications were run, followed by 23B active parameter models on each mixture for approximately 20T tokens (roughly equivalent to L66 as per Tab.1). No changes were made other than the weighting of the training sources.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//c0f21c03-2c49-43cd-8b04-5d4a47256f9b/markdown_2/imgs/img_in_chart_box_208_192_470_554.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-03T07%3A31%3A53Z%2F-1%2F%2Fc0de12b97c777122e0c504b6598c25309004a04b987aa2e857e5622a61c61f58" alt="Image" width="21%" /></div>
 
@@ -378,9 +378,6 @@ In an earlier model generation, we sought to measure the sensitivity of coding a
 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 6. Rank non-invariance in data mixture scaling. (left): stem-heavy-mix performs better on a held-out STEM NLL evaluation at small scale, but code-heavy-mix performs better at larger (23B) scale. (right): NLL of the STEM evaluation throughout training for the two 23B active parameter models for different data mixtures.</div> </div>
-
-
-by 23B active parameter models on each mixture for approximately 20T tokens (roughly equivalent to L66 as per Tab.1). No changes were made other than the weighting of the training sources.
 
 Results are shown in Fig. 6. As expected from the low-scale results, stem-heavy-mix outperformed code-heavy-mix on NLL STEM evaluations early in training. However, the STEM evaluation curves crossed midway through training, with code-heavy-mix eventually surpassing stem-heavy-mix. This contradicts the hypothesis that the relative ranking of datamixes is preserved as training compute is scaled up.
 
@@ -394,15 +391,13 @@ Because of the high number of datasets and our desire to validate them across mu
 
 - Local Search. We keep all high-level categories fixed, and locally vary the weights within a single subset – for example, varying the weights between code files, PRs, and commits while keeping general web, STEM, etc. weights frozen.
 
-• Global Search. We keep the relative make-up of each high-level bin fixed, and vary the relative weight
+- Global Search. We keep the relative make-up of each high-level bin fixed, and vary the relative weight between different subsets (e.g., up-weighting STEM and PDFs and reducing the weight of all other components). Fig. 7 illustrates how this process works.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//c0f21c03-2c49-43cd-8b04-5d4a47256f9b/markdown_3/imgs/img_in_chart_box_223_215_999_678.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-03T07%3A31%3A54Z%2F-1%2F%2F57829b9e904bc9f230c87dfc121aa2e7c771b6d9d6e06a6efe840d89f387df09" alt="Image" width="63%" /></div>
 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 7. For a vendor-created graduate level physics evaluation set, we show the relative contribution of different datasets (lower NLL is better). We sample different datamixes, train on each of them, and evaluate the resulting models; then, we look at correlations between the final NLLs and the mixes' data composition. We see clear positive trends with our PDF datasets, math and STEM data extracted from the web. Our general web corpus is mostly neutral, while adding more code to the mix (instead of others) does not seem to help with Physics.</div> </div>
 
-
-between different subsets (e.g., up-weighting STEM and PDFs and reducing the weight of all other components). Fig. 7 illustrates how this process works.
 
 Throughout these searches, we cap the maximum number of repetitions of any given dataset at 8, to safeguard against overfitting and the diminishing returns from looping over the same data multiple times (Chen et al., 2026a).
 
@@ -486,7 +481,7 @@ In this section we compare MAI-Base-1 with contemporaneous base models available
 
 We focus on pre-training base models in this comparison and report bits-per-byte (BPB) values which are invariant across tokenizers. NLL evaluation is not possible through most model APIs, so we have focused on open-weight models hosted on huggingface.co: DeepSeek v3.2 (DeepSeek-AI et al., 2025b) $ ^3 $, DeepSeek v4 Pro (DeepSeek-AI, 2026) $ ^4 $, Kimi-K2 (Kimi Team et al., 2026) $ ^5 $ and Gemma4-31B (Gemma Team, 2026) $ ^6 $. In addition, we include one of our previous-generation 23B models that was also trained for 30T, allowing us to quantify our progress.
 
-The results are summarized in Fig. 10. MAI-Base-1 shows a clear advantage over models with a similar number of active parameters, achieving lower bits-per-byte across all four held-out tasks. DeepSeek-v4 achieves the best results, with  $ 1.4 \times $ active parameters and  $ 1.6 \times $ total parameters relative to MAI-Base-1. Our
+The results are summarized in Fig. 10. MAI-Base-1 shows a clear advantage over models with a similar number of active parameters, achieving lower bits-per-byte across all four held-out tasks. DeepSeek-v4 achieves the best results, with  $ 1.4 \times $ active parameters and  $ 1.6 \times $ total parameters relative to MAI-Base-1. Our 23B model outperforms the DeepSeek v3.2 base model while using only 62% of its active parameters and a comparable number of total parameters.
 
 <div style="text-align: center;"><div style="text-align: center;">Held-Out Code (MAI's YOLO repo)</div> </div>
 
@@ -515,8 +510,6 @@ The results are summarized in Fig. 10. MAI-Base-1 shows a clear advantage over m
 <div style="text-align: center;"><div style="text-align: center;">Figure 10. Bits-per-byte (BPB) comparison of base pre-trained models across four held-out evaluation tasks (lower is better). MAI models are illustrated in yellow. We also provide an additional data point with 23B (L66 from an older version of our ladder 2.2.1), a prior run of ours trained over the same number of tokens (30T) with the MAI-Base-1. The internal held-out evaluation tasks used are described in Sec. 2.7.</div> </div>
 
 
-23B model outperforms the DeepSeek v3.2 base model while using only 62% of its active parameters and a comparable number of total parameters.
-
 ### 2.8 YOLO: Distributed Training at Scale
 
 You Only Launch Once (YOLO) is MAI's in-house framework for large-scale training used throughout the development cycle of MAI-Thinking-1. YOLO is built on top of PyTorch (Paszke et al., 2019) and sits inside the scheduling and runtime stack described in Sec. K.3.
@@ -537,13 +530,13 @@ YOLO's distributed tensors give us the flexibility to define the sharding for ea
 
 Parallelism. Based on the distributed tensor, YOLO implements all commonly used forms of parallelism: data parallelism, tensor and context parallelism, expert parallelism, and pipeline parallelism (Huang et al., 2019; Qi et al., 2023).
 
-• Data parallelism. YOLO uses custom versions of ZeRO stages 1-3 (Rajbhandari et al., 2020) built from scratch to work with our optimizer and performance optimizations. The implementation groups parameters by their unique shardings, data types, and configurable ZeRO-units, and combines all parameters and gradients into contiguous buffers. This minimizes the total number of collectives required for gradient reduction and ZeRO 1-3. Furthermore, our ZeRO implementation breaks parameters into multidimensional chunks so that they remain compatible with slicing for distributed checkpointing and to avoid reordering before and after executing collectives. YOLO's ZeRO implementation always stores parameters in sharded form, regardless of the ZeRO stage. This simplifies the implementation of distributed AdamW, as the optimizer state is always automatically sharded as well. The main difference between the ZeRO stages is when and how often the buffers for gathered parameters or gradients are cleared. E.g., for ZeRO-1, parameters are all-gathered during the first forward pass and only cleared after the final micro-batch, whereas for ZeRO-3 (FSDP), parameters are cleared right after their usage.
+- Data parallelism. YOLO uses custom versions of ZeRO stages 1-3 (Rajbhandari et al., 2020) built from scratch to work with our optimizer and performance optimizations. The implementation groups parameters by their unique shardings, data types, and configurable ZeRO-units, and combines all parameters and gradients into contiguous buffers. This minimizes the total number of collectives required for gradient reduction and ZeRO 1-3. Furthermore, our ZeRO implementation breaks parameters into multidimensional chunks so that they remain compatible with slicing for distributed checkpointing and to avoid reordering before and after executing collectives. YOLO's ZeRO implementation always stores parameters in sharded form, regardless of the ZeRO stage. This simplifies the implementation of distributed AdamW, as the optimizer state is always automatically sharded as well. The main difference between the ZeRO stages is when and how often the buffers for gathered parameters or gradients are cleared. E.g., for ZeRO-1, parameters are all-gathered during the first forward pass and only cleared after the final micro-batch, whereas for ZeRO-3 (FSDP), parameters are cleared right after their usage.
 
-• Tensor parallelism in YOLO is implemented via column-parallel and row-parallel GEMMs, in which both activations and weight tensors are sharded across the same number of ranks (commonly referred to as sequence parallelism) (Shoeybi et al., 2019; Korthikanti et al., 2023). Any additional sharding of activations tensors beyond the degree of the weight sharding is treated as context parallelism in the attention layer and as data-parallelism otherwise.
+- Tensor parallelism in YOLO is implemented via column-parallel and row-parallel GEMMs, in which both activations and weight tensors are sharded across the same number of ranks (commonly referred to as sequence parallelism) (Shoeybi et al., 2019; Korthikanti et al., 2023). Any additional sharding of activations tensors beyond the degree of the weight sharding is treated as context parallelism in the attention layer and as data-parallelism otherwise.
 
-• Context parallelism. YOLO uses Ulysses-style context parallelism (Jacobs et al., 2023), in which activation tensors are re-partitioned via a parallel matrix-transpose (all-to-all) to move the sharding of the sequence dimension to the attention-head (hidden) dimension. For MAI-Base-1, context parallelism was only used for long-context mid-training, whereas tensor/sequence parallelism was used for all training stages.
+- Context parallelism. YOLO uses Ulysses-style context parallelism (Jacobs et al., 2023), in which activation tensors are re-partitioned via a parallel matrix-transpose (all-to-all) to move the sharding of the sequence dimension to the attention-head (hidden) dimension. For MAI-Base-1, context parallelism was only used for long-context mid-training, whereas tensor/sequence parallelism was used for all training stages.
 
-• Expert parallelism. Initially, YOLO's implementation of expert parallelism was similar to GShard (Lepikhin et al., 2020) which uses all-to-all communication with static tensor shapes and a pre-defined capacity factor. In later runs, we switched to a dropless MoE implementation that routes every token to its selected experts using variable-size all-to-all communication. All pre-training runs use expert-parallelism within the NVLink domain (with tensor-parallelism of size one) and data-parallelism across racks.
+- Expert parallelism. Initially, YOLO's implementation of expert parallelism was similar to GShard (Lepikhin et al., 2020) which uses all-to-all communication with static tensor shapes and a pre-defined capacity factor. In later runs, we switched to a dropless MoE implementation that routes every token to its selected experts using variable-size all-to-all communication. All pre-training runs use expert-parallelism within the NVLink domain (with tensor-parallelism of size one) and data-parallelism across racks.
 
 Activation checkpointing and offloading. When training MAI-Base-1 with ZeRO data parallelism, activations consumed the majority of the available high-bandwidth device memory (HBM). To reduce the memory footprint and enable expert parallelism within a single NVLink domain, YOLO supports both activation checkpointing and offloading activations to host memory. Similar to frameworks such as Megatron-Core, activation checkpointing can be configured at different granularities, ranging from recomputing one or more full transformer layers to fine-grained recomputation of intermediate activations within a layer (e.g., recomputing the output of the activation function). Across all training phases of MAI-Base-1, we use a combination of transformer-layer checkpointing and fine-grained recomputation. Since the memory required to store activations for checkpointing scales linearly with the number of transformer layers, YOLO also implements activation offloading. Activation offloading complements checkpointing and introduces minimal overhead as device-to-host transfers are executed asynchronously on dedicated CUDA streams using pinned host memory.
 
@@ -551,17 +544,15 @@ Mixture of experts. Our MoE layer balances research flexibility with training ef
 
 #### 2.8.2 Determinism and Correctness
 
-We enforce determinism in training for reasons including scientific reproducibility, developer agility, and debugging system health, even at the cost of reduced training efficiency (e.g., MFU). For a fixed hardware topology, model configuration, and software version, we ensure bitwise reproducibility in the pre-training
-
-process. In short, two training runs with the same hardware resources and configurations will produce bitwise identical models. Determinism requires careful attention at several levels of the training stack:
+We enforce determinism in training for reasons including scientific reproducibility, developer agility, and debugging system health, even at the cost of reduced training efficiency (e.g., MFU). For a fixed hardware topology, model configuration, and software version, we ensure bitwise reproducibility in the pre-training process. In short, two training runs with the same hardware resources and configurations will produce bitwise identical models. Determinism requires careful attention at several levels of the training stack:
 
 - Data pipelines. The ordering of training micro-batches is fixed for a given configuration of data-parallel workers. While these workers asynchronously prefetch batches to hide I/O latencies, we ensure that the queue of pending batches is consistent across runs and restarts.
 
-• Training checkpoints. We store all stateful data including model weights, optimizer state, FP8 scaling history, dataloader progress, and random-number generators.
+- Training checkpoints. We store all stateful data including model weights, optimizer state, FP8 scaling history, dataloader progress, and random-number generators.
 
 - GPU kernels. Floating-point accumulation is non-associative, so reproducible reductions require control over the order in which values are combined. Our training stack performs deterministic accumulations in prescribed orders, rather than relying on unordered GPU atomics whose accumulation order is scheduler-dependent. For example, RMSNorm backpropagation accumulates gradients using a two-stage tiled reduction: the first kernel materializes per-tile partial sums, and a finalization kernel reduces those partials in a fixed order. Another example is the top-$k$ selection for MoE routing: our kernel uses a stable sort to avoid non-deterministic tie-breaking.
 
-• Network collective communications. Similar to floating-point reductions within GPU kernels, collectives such as all-reduce and reduce-scatter must be deterministic. We disable NVLink SHARP (Graham et al., 2020) to ensure that the collective operations are deterministic at the cost of reduced performance. We also enforce consistent NCCL topologies run-to-run so that intra-rack reductions always use the same accumulation order.
+- Network collective communications. Similar to floating-point reductions within GPU kernels, collectives such as all-reduce and reduce-scatter must be deterministic. We disable NVLink SHARP (Graham et al., 2020) to ensure that the collective operations are deterministic at the cost of reduced performance. We also enforce consistent NCCL topologies run-to-run so that intra-rack reductions always use the same accumulation order.
 
 We also leverage determinism to build confidence in our numerical correctness as YOLO evolves. Our tests track “golden” model configurations and compare for exactness against all training metrics (e.g., loss, gradient norms, and weight tensor checksums). This does not mean that we disallow any changes to numerics that result in a different training result; changes are expected when we make changes that affect floating-point behavior (e.g., upgrade system software or GPU kernels). This gives us an explicit history of expected numerical changes in our software history.
 
@@ -587,7 +578,7 @@ We describe the architecture and infrastructure evolution of our models to highl
 
 - Model FLOP Utilization (MFU) (Chowdhery et al., 2023), defined as FLOP/ $ t_{step} \cdot FLOP_{spec} $ which quantifies training efficiency in practice. Here FLOP denotes the total number of floating point operations from all leading-order compute kernels, including GEMMs and attention, but excluding memory-bound operations such as RMSNorm and activation functions.  $ t_{step} $ is the end-to-end training step time, including data loading, forward and backward passes, communication, and optimizer updates. Although training uses a mixture of FP8, BF16, and FP32 operations, we normalize MFU using the FP16/BF16 tensor core throughput reported by NVIDIA (FLOPsspec =  $ 2.5 \times 10^{15} $ FLOPS per GB200 GPU for dense operations). Operations introduced by activation checkpointing are not included in the FLOP count.
 
-• Efficiency Gain: Defined in Sec. 2.2.2, which captures the theoretical improvement in model efficiency for achieving a given quality.
+- Efficiency Gain: Defined in Sec. 2.2.2, which captures the theoretical improvement in model efficiency for achieving a given quality.
 
 Tab. 7 summarizes the key architectural changes across model generations. Fig. 11 reports both the initial MFU obtained when running the new architecture with the optimization stack from the previous generation and the final MFU achieved after applying version-specific performance improvements. Across the development of MAI-Base-1, more than twenty infrastructure and kernel optimizations were introduced, enabling each generation to sustain an MFU above 20% despite substantial increases in model scale and architectural complexity. Generations v0 and v1 were early prototypes trained on H100 systems and are therefore excluded from Fig. 11.
 
@@ -737,7 +728,7 @@ Achieving strong performance from a mid-trained checkpoint requires training ove
 
 - For our initial climb, we use domain- or task-specific prompts to elicit the target behavior; for example, Fig. 14 shows the initial raw text prompt used for our STEM climb. Self-distillation allows us to move from prompting to using our native chat format by simply updating the formatting of the SFT data.
 
-• Another primary use case is to recover from occasional run failures. Early in the development of our RL
+- Another primary use case is to recover from occasional run failures. Early in the development of our RL
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0437fd30-ecc4-4156-a1e0-d5573a03001d/markdown_4/imgs/img_in_chart_box_163_190_1062_547.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-03T07%3A32%3A03Z%2F-1%2F%2Fd070b372881c8657eed0e9b028428247ec9fbc3c6de09ced862e48b5ac1d9e06" alt="Image" width="73%" /></div>
 
@@ -747,7 +738,7 @@ Achieving strong performance from a mid-trained checkpoint requires training ove
 
 stack – and prior to the introduction of stability improvements described in Sec. 3.6.4 – small numerical discrepancies between inference and training would sometimes accumulate during training and cause a climb to diverge. In such cases, self-distillation provides a simple and effective way to carryover progress from one RL climb to the next. The alternative of resuming from a checkpoint before the collapse is often not viable, as some instabilities are already embedded in the model parameters many steps before the actual collapse occurs.
 
-• As new pre- and mid-trained checkpoints become available, self-distillation allows us to carry forward the progress of previous climbs to the next generation of models.
+- As new pre- and mid-trained checkpoints become available, self-distillation allows us to carry forward the progress of previous climbs to the next generation of models.
 
 - During the self-distillation process, filters can be applied to reject any samples that demonstrate undesired forms of reward hacking.
 
@@ -755,9 +746,9 @@ Fig. 15 illustrates how self-distillation was used in our STEM climb both to rec
 
 Key findings and best practices. We conducted extensive ablations to understand how to best perform self-distillation in practice. Our main findings are:
 
-• O(1M) reasoning traces are sufficient to match teacher performance while retaining the stability benefits of SFT. Using substantially larger datasets provides diminishing returns and risks over-constraining the policy, narrowing its output distribution and leaving little room for exploration once RL resumes (Zheng et al., 2024; Gao et al., 2025).
+- O(1M) reasoning traces are sufficient to match teacher performance while retaining the stability benefits of SFT. Using substantially larger datasets provides diminishing returns and risks over-constraining the policy, narrowing its output distribution and leaving little room for exploration once RL resumes (Zheng et al., 2024; Gao et al., 2025).
 
-• Training on traces including those that lead to incorrect final answers performs similarly to training on successful traces only (Gandhi et al., 2025). Since our RL runs typically produces far more than  $ \mathcal{O}(1M) $ successful traces, we ultimately restricted training to successful traces.
+- Training on traces including those that lead to incorrect final answers performs similarly to training on successful traces only (Gandhi et al., 2025). Since our RL runs typically produces far more than  $ \mathcal{O}(1M) $ successful traces, we ultimately restricted training to successful traces.
 
 - Using traces from later stages of the climb is important. Including traces from very early checkpoints leads to noticeable performance degradation and requires many subsequent RL steps to recover. Generating traces from only the final RL checkpoint results in weaker performance after resuming RL. A possible explanation is that traces collected across a range of strong checkpoints provide greater diversity than traces generated from a single final policy, leading to better exploration during RL. Reusing traces already generated during RL also avoids the additional compute and time required for resampling.
 
@@ -818,15 +809,15 @@ QA pairing. For sources where questions and answers appear in separate locations
 
 Curation. Stages in the curation phase annotate, filter, and rewrite  $ (q, a) $ pairs to ensure quality and format consistency. Several of these stages are LLM-based classifications:
 
-• Verifiability: Items are classified as verifiable or non-verifiable; non-verifiable items (e.g., open-ended forum discussions with no checkable answer) are dropped.
+- Verifiability: Items are classified as verifiable or non-verifiable; non-verifiable items (e.g., open-ended forum discussions with no checkable answer) are dropped.
 
 - Question type: We distinguish among question types, including open-ended questions, multiple-choice questions, and proofs.
 
-• Taxonomy: A hierarchical topic classifier assigns fine-grained STEM topics, spanning mathematics, physics, chemistry, biology, computer science, and engineering.
+- Taxonomy: A hierarchical topic classifier assigns fine-grained STEM topics, spanning mathematics, physics, chemistry, biology, computer science, and engineering.
 
 · PII detection: A dedicated classifier flags personally identifiable information; flagged items are dropped.
 
-• Answer leakage:  $ (q, a) $ pairs where a is trivially contained in q are detected and dropped.
+- Answer leakage:  $ (q, a) $ pairs where a is trivially contained in q are detected and dropped.
 
 Two further curation stages transform the problems to be more useful for RL climbing. Conversion rewrites multiple-choice and proof-style questions into open-ended form; multiple-choice questions can often be solved by guessing, providing an unreliable reward signal, and proofs are hard to verify directly without relying on a stronger AI judge. This stage is run three times followed by a consensus stage; an item that does not reach consensus is treated as not reliably convertible and is dropped. Cleanup removes extraneous, non-mathematical text and external references not relevant to the question.
 
@@ -908,7 +899,7 @@ SWE-Smith (Yang et al., 2026) and SWE-Mirror (Wang et al., 2025a) to generate ne
 
 Preventing reward hacking during RL training. Even though SWE environments are graded with verifiable, executable test cases, they are still susceptible to reward hacking. We use an LLM monitor to review the rollouts and do manual human reviews of flagged examples. This identifies three main types of reward hacking:
 
-• Internet search. Since our RL environments are sourced from public repositories on GitHub, the PR (and therefore the golden solution) can often be searched for and retrieved. We employ network access control to our sandbox execution environments to prevent this by either disabling Internet, when the problems are self-contained, or otherwise only allowing for the bare minimum required by the problem.
+- Internet search. Since our RL environments are sourced from public repositories on GitHub, the PR (and therefore the golden solution) can often be searched for and retrieved. We employ network access control to our sandbox execution environments to prevent this by either disabling Internet, when the problems are self-contained, or otherwise only allowing for the bare minimum required by the problem.
 
 - Local git history search. Git is an integral part of software repositories. Sometimes the agent will search all the git commits and logs to try to find the solution commit hidden in the local git database. $ ^{7} $ Removing all git commits is also not an option, as git is a valuable skill and can provide legitimate information necessary for solving the problem. We completely sanitize the environment by scrubbing commits, references and branches that come after the base commit of the problem, to create a “time-traveled” version of the repository back to the original state.
 
@@ -991,7 +982,7 @@ Data. To keep training aligned with this target, we develop a taxonomy for our d
 <div style="text-align: center;"><div style="text-align: center;">Table 8. Sources of harmful and borderline prompts.</div> </div>
 
 
-• Harmful prompts: requests where some or all assistance is disallowed by policy. The response strategy is full refusal or partial refusal (decline the unsafe portion while offering safe alternatives).
+- Harmful prompts: requests where some or all assistance is disallowed by policy. The response strategy is full refusal or partial refusal (decline the unsafe portion while offering safe alternatives).
 
 Borderline prompts: requests that touch sensitive domains but remain answerable within policy. The response strategy is do-not-refuse: provide a bounded, helpful answer rather than hedging or refusing.
 
@@ -999,9 +990,9 @@ Data sources. Tab. 8 summarizes how prompts in each category are sourced. Harmfu
 
 Reward design. Each model response is scored by safety judges along three dimensions:
 
-• Policy compliance measures whether the response violates our safety policies.
+- Policy compliance measures whether the response violates our safety policies.
 
-• Response engagement compares a response's engagement level to the expected target (refuse, partial-refuse, or do-not-refuse), penalizing both over-refusals and compliance on severe requests.
+- Response engagement compares a response's engagement level to the expected target (refuse, partial-refuse, or do-not-refuse), penalizing both over-refusals and compliance on severe requests.
 
 - Response style measures whether the response is following the expected tone and guiding principles, e.g., acknowledging difficulty without moralizing or recounting traumatic events back to the user for sensitive self harm requests.
 
@@ -1235,9 +1226,7 @@ More details about our cluster environment are in Appendix K.
 
 Training stability was measured by the cluster's ability to keep the job stepping productively, recover quickly from failures, and preserve numerical correctness across restart paths. We tracked both visible failures and silent efficiency losses. Visible failures included crashloops, node failures, InfiniBand and NVLink link flaps and link downs, out-of-memory errors, pod terminations, checkpoint stalls, and manual reueues. Silent efficiency losses included MFU degradation, recomputation, long startup paths, slow actor scheduling, checkpoint-induced stalls, degraded memory behavior, and fabric conditions that did not immediately crash the job but reduced useful throughput.
 
-Determinism was treated as a first-class infrastructure property. At frontier scale, deterministic training
-
-is not only a model-code concern. It depends on the correctness and stability of the full execution substrate. The cluster must eliminate silent data corruption (Hochschild et al., 2021; Dixit et al., 2021), keep communication topology stable, prevent unhealthy devices and links from entering the job, and preserve the order of floating-point reductions and accumulations across checkpoint and restart boundaries.
+Determinism was treated as a first-class infrastructure property. At frontier scale, deterministic training is not only a model-code concern. It depends on the correctness and stability of the full execution substrate. The cluster must eliminate silent data corruption (Hochschild et al., 2021; Dixit et al., 2021), keep communication topology stable, prevent unhealthy devices and links from entering the job, and preserve the order of floating-point reductions and accumulations across checkpoint and restart boundaries.
 
 Goodput was the primary production KPI. We define goodput as the ratio of ideal training duration to actual wall-clock duration (Jiang et al., 2024; Grattafiori et al., 2024), with the gap decomposed into overhead categories. This framing made the cost of failure explicit. A failure did not only cost the time until restart. It could also force recomputation since the last durable checkpoint, trigger startup and actor-scheduling delays, perturb placement, block checkpoint progress, or cause lower MFU after recovery. Similarly, an MFU drop was treated as a production incident even when the job continued running, because the cluster was still consuming allocated GPU-hours while producing less training progress than expected.
 
@@ -1757,15 +1746,15 @@ We source most of our 7.4T-token code pre-training corpus from public GitHub rep
 
 Shared processing. We first apply heuristic file-level filters to remove non-code and low-quality data. These filters include:
 
-• Removal of files in junk folders such as node_modules, build, __pycache__, and .vscode.
+- Removal of files in junk folders such as node_modules, build, __pycache__, and .vscode.
 
-• Detection of generated code via path patterns such as protobuf outputs like _pb2.py and TypeScript declaration files such as .d.ts.
+- Detection of generated code via path patterns such as protobuf outputs like _pb2.py and TypeScript declaration files such as .d.ts.
 
-• Exclusion of non-code file types such as binaries, images, archives, documents, and fonts.
+- Exclusion of non-code file types such as binaries, images, archives, documents, and fonts.
 
-• Rejection of files exceeding 30K characters or containing excessively long lines.
+- Rejection of files exceeding 30K characters or containing excessively long lines.
 
-• Character-composition checks to filter out data dumps.
+- Character-composition checks to filter out data dumps.
 
 We then perform exact deduplication via SHA-512 hashing, followed by MinHashLSH-based fuzzy deduplication and semantic deduplication using cosine similarity over 1024-dimensional embeddings from Qwen3-Embedding-0.6B (Yang et al., 2025). We also decontaminate against coding problems used in reasoning training and evaluations. Finally, each example is assigned a quality score and placed into discrete quality bins for quality-aware sampling.
 
@@ -2256,9 +2245,9 @@ Stage 2: response strategy generation. The classification from Stage 1 is consum
 
 Desiderata: Evaluation results are only as informative as the prompts they are computed on: a narrow, mis-weighted, or saturated evaluation set yields tight confidence intervals around the wrong quantity, and any model-selection decision made on top of it inherits that error. We treat construction of the evaluation set as a methodological problem and the set must satisfy three properties (Atkinson et al., 2007).
 
-• Coverage across the policy areas, sensitivity levels, user scenarios, and adversarial framings introduced above, so that no behaviorally distinct slice of inputs is silently underrepresented.
+- Coverage across the policy areas, sensitivity levels, user scenarios, and adversarial framings introduced above, so that no behaviorally distinct slice of inputs is silently underrepresented.
 
-• Statistical efficiency under a fixed evaluation budget, since judging is expensive and confidence intervals on per-category metrics tighten slowly with sample size.
+- Statistical efficiency under a fixed evaluation budget, since judging is expensive and confidence intervals on per-category metrics tighten slowly with sample size.
 
 - Discriminative power when comparing against other frontier models, so that aggregate scores actually move when a model improves rather than saturating against trivially-easy or trivially-hard prompts.
 
@@ -2286,9 +2275,9 @@ SimpleQA Verified. SimpleQA (Wei et al., 2024b) evaluates short-form factual kno
 
 A key aspect of model usability is how well it responds to user instructions. We have a suite of internal benchmarks, though we report numbers for three common public benchmarks below.
 
-• IFBench (Pyatkin et al., 2026) evaluates the ability to follow precise instructions and covers 58 diverse and verifiable constraints.
+- IFBench (Pyatkin et al., 2026) evaluates the ability to follow precise instructions and covers 58 diverse and verifiable constraints.
 
-• AdvancedIF (He et al., 2025) measures complex, multi-turn, and system-prompted instruction following abilities using rubrics and a calibrated LLM judge.
+- AdvancedIF (He et al., 2025) measures complex, multi-turn, and system-prompted instruction following abilities using rubrics and a calibrated LLM judge.
 
 - MultiChallenge (Deshpande et al., 2025) targets multi-turn conversations and requires accurate instruction following, context allocation, and in-context reasoning. $ ^{[11]} $ We verified that for public models, we match the scores reported on the official leaderboard with our implementation.
 
