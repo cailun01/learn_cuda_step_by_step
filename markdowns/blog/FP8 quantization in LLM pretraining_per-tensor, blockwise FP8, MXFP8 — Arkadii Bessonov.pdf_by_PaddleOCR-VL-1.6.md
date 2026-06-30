@@ -14,9 +14,9 @@ This post tries to make the whole picture concrete and visual: how quantization 
 
 Scope. Everything below assumes the dense matmul case; the intuition transfers directly to one expert of an MoE layer. I cover only FP8 here, because FP4 deserves a separate post.
 
-#### Why you can't just .to(dtype)
+#### Why you can't just `.to(dtype)`
 
-With BF16, dropping precision is trivial: tensor.to(torch.bfloat16) and you're done. BF16 keeps all 8 exponent bits of FP32, so the dynamic range survives intact; you just get a coarser mantissa. FP16 needs global loss scaling because its 5-bit exponent leaves gradients underflowing, but BF16 has largely displaced it, so the practical reflex is "just call .to(dtype)".
+With BF16, dropping precision is trivial: `tensor.to(torch.bfloat16)` and you're done. BF16 keeps all 8 exponent bits of FP32, so the dynamic range survives intact; you just get a coarser mantissa. FP16 needs global loss scaling because its 5-bit exponent leaves gradients underflowing, but BF16 has largely displaced it, so the practical reflex is "just call `.to(dtype)`".
 
 FP8 breaks that reflex entirely. Its dynamic range is tiny compared to what you're used to:
 
@@ -38,19 +38,21 @@ To keep this concrete and architecture-agnostic, the whole post lives inside a s
 
 Tensor shapes throughout the post:
 
-• X — rows are tokens, columns are input channels.
-
-• W — rows are input channels, columns are output channels.
-
-• Y, dY — rows are tokens, columns are output channels.
+- $X$ — rows are tokens, columns are input channels.
+- $W$ — rows are input channels, columns are output channels.
+- $ Y $, $dY$ — rows are tokens, columns are output channels.
 
 I'll describe every 1D quantization tiling as either per-row or per-column (the universal language — works for any 2D matrix). For X and dY that maps to the more intuitive per-token (per-row) and per-channel (per-column).
 
-That single layer is general enough. The entire story of FP8 is visible in this notation. In training, it turns into  $ \text{three} $ matmuls, each with its own specifics that we'll go through case by case:
+That single layer is general enough. The entire story of FP8 is visible in this notation. In training, it turns into  **three** matmuls, each with its own specifics that we'll go through case by case:
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Matmul</td><td style='text-align: center; word-wrap: break-word;'>Equation</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Fprop</td><td style='text-align: center; word-wrap: break-word;'>$ Y = X \cdot W $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Dgrad</td><td style='text-align: center; word-wrap: break-word;'>$ dX = dY \cdot W^{\top} $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Wgrad</td><td style='text-align: center; word-wrap: break-word;'>$ dW = X^{\top} \cdot dY $</td></tr></table>
+| Matmul | Equation |
+| --- | --- |
+| Fprop | $ Y = X \cdot W $ |
+| Dgrad | $ dX = dY \cdot W^{\top} $ |
+| Wgrad | $ dW = X^{\top} \cdot dY $ |
 
 Across all the recipes below, the convention is the same: the operands going into each matmul are low-precision, but the output usually comes out in higher precision.
 
@@ -60,8 +62,7 @@ FP8 is the reduced-precision format you're most likely to encounter in low-preci
 
 The OCP standard defines two FP8 formats, and which one you reach for depends on the tensor:
 
-• E4M3 — 4 exponent bits, 3 mantissa bits. More precision, narrower range.
-
+- E4M3 — 4 exponent bits, 3 mantissa bits. More precision, narrower range.
 - E5M2 — 5 exponent bits, 2 mantissa bits. Wider range, coarser precision.
 
 The intuition is bit budgeting: each exponent bit doubles the dynamic range, each mantissa bit doubles the precision within each binade — and FP8 only has 8 bits total to
@@ -106,7 +107,7 @@ Every tensor wants a different thing from its 8 bits. Depending on the tensor's 
 
 Forward-pass values (weights and activations) are sensitive to losing precision, so it's worth spending bits on the mantissa (E4M3) to keep as much resolution in the given range as possible.
 
- $$ \mathbf{F}\mathbf{p}\mathbf{r}\mathbf{o}\mathbf{p}:\mathbf{\Lambda}\mathbf{\Lambda}\mathbf{Y}=\mathbf{X}\mathbf{\Lambda}\mathbf{\Lambda}\mathbf{\Lambda}\mathbf{W}\quad\mathbf{\Lambda}\mathbf{\Lambda}\mathbf{X}\to\mathbf{\Lambda}\mathbf{E}4\mathbf{M}3,\quad\mathbf{\Lambda}\mathbf{\Lambda}\mathbf{W}\to\mathbf{\Lambda}\mathbf{E}4\mathbf{M}3 $$ 
+$$ \text{Fprop:}\quad Y = X \cdot W \quad X \to \mathrm{E4M3},\quad W \to \mathrm{E4M3} $$
 
 Figure 1 and Figure 2 below show how the per-tensor scheme applies to W and X respectively — each is mapped into the E4M3 range via an FP32 scalar scale, and the resulting (FP8 tensor, FP32 scalar) pairs are what the matmul consumes.
 
@@ -118,9 +119,7 @@ For Wgrad we use the activation  $ X $ and the output gradient  $ dY $:
 
 Gradients are the opposite of weights and activations: they tolerate coarser precision well, but span a wide range of magnitudes and can't afford to underflow to zero on the small end, so they want exponent bits over mantissa bits (E5M2). Figure 3 shows the per-tensor gradient layout — same as weights and activations, but the FP8 tensor uses E5M2 instead. X stays in E4M3 and is usually already saved from the forward pass in FP8.
 
-This split is really a symptom of per-tensor scaling rather than a property of gradients themselves. With a single scale stretched across an entire tensor, that one scale has to cover the gradient's full dynamic range with no local adaptation — which is exactly what
-
-forces the wider-range E5M2. As we'll see, once the scale becomes fine-grained (blockwise, then MXFP8), the range is absorbed locally and this pressure disappears: those schemes drop E5M2 and run gradients in E4M3 too.
+This split is really a symptom of per-tensor scaling rather than a property of gradients themselves. With a single scale stretched across an entire tensor, that one scale has to cover the gradient's full dynamic range with no local adaptation — which is exactly what forces the wider-range E5M2. As we'll see, once the scale becomes fine-grained (blockwise, then MXFP8), the range is absorbed locally and this pressure disappears: those schemes drop E5M2 and run gradients in E4M3 too.
 
 #### Dgrad
 
@@ -149,13 +148,9 @@ For Dgrad we need the weight  $ W^{\top} $ and the gradient  $ dY $. The weight 
 
 Two properties make per-tensor scaling exceptionally clean at the matmul level.
 
-#### First, the quantization of the transposed tensor is derivable from the quantized
+First, **the quantization of the transposed tensor is derivable from the quantized tensor itself**, with no need to go back to the higher-precision original. The scale is a single scalar, identical for  $ W $ and  $ W^{\top} $, so getting  $ W^{\top} $ in FP8 only requires reordering the FP8 elements, not a fresh amax pass and re-quantization from the BF16 master. The physical shuffle may still be required, since GEMM kernels often expect contiguous operands, but it's a pure low-precision data movement. As we'll see, this is special to per-tensor: in general, you cannot derive the quantization of a transposed tensor from the existing quantization alone, and finer-grained recipes need either a re-quantization from the BF16 master or a separately stored second layout.
 
-tensor itself, with no need to go back to the higher-precision original. The scale is a single scalar, identical for  $ W $ and  $ W^{\top} $, so getting  $ W^{\top} $ in FP8 only requires reordering the FP8 elements, not a fresh amax pass and re-quantization from the BF16 master. The physical shuffle may still be required, since GEMM kernels often expect contiguous operands, but it's a pure low-precision data movement. As we'll see, this is special to per-tensor: in general, you cannot derive the quantization of a transposed tensor from the existing quantization alone, and finer-grained recipes need either a re-quantization from the BF16 master or a separately stored second layout.
-
-Second, the matmul itself has no layout requirement coming from quantization. Because each tensor's scale is a single scalar, dequantization is a scalar multiply, and a
-
-scalar commutes with every linear operation inside the matmul — the outer matrix product, the inner sums, the element-wise multiplies:
+Second, **the matmul itself has no layout requirement coming from quantization**. Because each tensor's scale is a single scalar, dequantization is a scalar multiply, and a scalar commutes with every linear operation inside the matmul — the outer matrix product, the inner sums, the element-wise multiplies:
 
  $$ \begin{array}{l}\left(\alpha\boldsymbol{A}\right)\left(\beta\boldsymbol{B}\right)=\left(\alpha\beta\boldsymbol{A}\right)\boldsymbol{B}=\boldsymbol{A}\left(\alpha\beta\boldsymbol{B}\right)=\alpha\beta\left(\boldsymbol{A}\boldsymbol{B}\right).\end{array} $$ 
 
@@ -175,9 +170,9 @@ There are three tile geometries in play, which we'll denote with the following n
 
 1. Quantization of $A$ with $2\mathbf{D}$ square blocks — $A_{\blacksquare}$.
 
-2. Quantization of $A$ with $1\mathrm{D}$ per-row tiles $-A_\bullet$.
+2. Quantization of $A$ with $1\mathrm{D}$ per-row tiles — $A_{\rule{0.55em}{0.11em}}$.
 
-3. Quantization of $A$ with $1\mathrm{D}$ per-column tiles $-A_{\parallel}$.
+3. Quantization of $A$ with $1\mathrm{D}$ per-column tiles — $A_{\rule{0.11em}{0.55em}}$.
 
 The key rule for picking a tile geometry: the scale should be constant across the contracted dimension of the matmul. For  $ X \cdot W $, the contracted dimension is the columns of  $ X $ (equivalently, the rows of  $ W $) — the axis the inner sum runs over. Keeping the scale constant along it means we rescale the reduced sum once at the end, instead of mixing different scales inside a single dot product. This doesn't need to be global (as in per-tensor) — local is enough, which is exactly what blockwise FP8 and MXFP8 exploit.
 
@@ -195,9 +190,9 @@ Figure 4 shows the 2D weight tiling and Figure 5 shows the 1D per-row activation
 
 In blockwise FP8, the Wgrad operand layouts are slightly less obvious. Recall the contracted-dim principle: the scale must be constant along the axis the sum runs over. The DeepSeek team also argued that quantizing gradients in 2D blocks is unstable, so dY has to be 1D. The de facto standard is to keep activations 1D as well. With both
 
-constraints active, the only tile direction that works for $X^{\prime}$ in Wgrad is along its rows, i.e. $X$ quantized per-column ($X_{\parallel}$, Figure 6). The same constraint forces $dY$ to be quantized per-column (Figure 6) as well.
+constraints active, the only tile direction that works for $X^{\prime}$ in Wgrad is along its rows, i.e. $X$ quantized per-column ($X_{\rule{0.11em}{0.55em}}$, Figure 6). The same constraint forces $dY$ to be quantized per-column (Figure 6) as well.
 
-Wgrad:  $ dW = X^\top \cdot dY \quad X^\top \to (X^\top)_\bullet $ in E4M3,  $ dY \to dY_\bullet $ in E4M3
+Wgrad:  $ dW = X^\top \cdot dY \quad X^\top \to (X^\top)_{\rule{0.55em}{0.11em}} $ in E4M3,  $ dY \to dY_{\rule{0.55em}{0.11em}} $ in E4M3
 
 Different kernel implementations may impose their own physical-layout requirements (transposes, swizzling, etc.), but the logical pattern matches what's shown above.
 
@@ -205,7 +200,7 @@ Different kernel implementations may impose their own physical-layout requiremen
 
 Dgrad is structurally similar to Fprop:
 
-Dgrad:  $ dX = dY \cdot W^\top $  $ dY \to dY_\bullet $ in E4M3,  $ W^\top \to W_\blacksquare^\top $ in E4M3
+Dgrad:  $ dX = dY \cdot W^\top $  $ dY \to dY_{\rule{0.55em}{0.11em}} $ in E4M3,  $ W^\top \to W_\blacksquare^\top $ in E4M3
 
 The 2D-block weight tiling is theoretically symmetric under transposition:  $ W^{\top} $'s quantization would be derivable from  $ W $'s FP8 data and scale-block layout with both axes flipped, no re-quantization needed. In practice, implementations often don't exploit this and store both transpose-pair quantizations of  $ W $ side by side, the same dual-storage trick used in MXFP8 below. TransformerEngine's blockwise mode does this by default during training (though in principle one layout would suffice, since the transpose can be derived from it later). The contracted-dim principle pins  $ dY $ to per-row,  $ dY_{\square} $, the same layout as  $ X $ in Fprop, shown in Figure 5.  $ W^{\top} $ uses the same 2D layout shown in Figure 4.
 
@@ -241,7 +236,7 @@ Applying the same contracted-dim rule, we can derive the quantization layout for
 
 In Blockwise FP8 we saw weights quantized in 2D blocks; in MXFP8 the contracted-dim rule is satisfied with 1D blocks instead.
 
-Fprop:  $ Y = X \cdot W $  $ X \to X_{\bullet} $ in E4M3,  $ W \to W_{\blacksquare} $ in E4M3
+Fprop:  $ Y = X \cdot W $  $ X \to X_{\rule{0.55em}{0.11em}} $ in E4M3,  $ W \to W_{\blacksquare} $ in E4M3
 
 So we quantize $X$ per-row (Figure 7) and $W$ per-column (Figure 8), both as 1D 32-element blocks, each with its own E8M0 scale.
 
@@ -249,9 +244,9 @@ So we quantize $X$ per-row (Figure 7) and $W$ per-column (Figure 8), both as 1D 
 
 For Wgrad the contracted dimension is the token direction (the row dim of X and dY), not the input-channel direction as in Fprop, so the tile orientations flip relative to what we saw there.
 
-Wgrad:  $ dW = X^\top \cdot dY \quad X^\top \rightarrow (X^\top)_{\square} \text{ in } \mathrm{E}4\mathrm{M}3,\quad dY \rightarrow dY_{\square} \text{ in } \mathrm{E}4\mathrm{M}3 $
+Wgrad:  $ dW = X^\top \cdot dY \quad X^\top \rightarrow (X^\top)_{\rule{0.55em}{0.11em}} \text{ in } \mathrm{E}4\mathrm{M}3,\quad dY \rightarrow dY_{\rule{0.11em}{0.55em}} \text{ in } \mathrm{E}4\mathrm{M}3 $
 
-The subtle but important point: the  $ X' $ tiling MXFP8 needs here (same shape as Figure 8, but applied to  $ X $) is orthogonal to the per-row tiling (Figure 7) that  $ X $ used in Fprop. These are two different quantizations of the same  $ X $, not a transposed view of one.
+The subtle but important point: the  $ X' $ tiling MXFP8 needs here (same shape as Figure 8, but applied to  $ X $) is **orthogonal** to the per-row tiling (Figure 7) that  $ X $ used in Fprop. These are two different quantizations of the same  $ X $, not a transposed view of one.
 
 In practice we don't pay this twice: the forward pass quantizes X into both layouts at once. The quantization kernel is memory-bound, so producing both layouts in a single pass costs next to nothing in compute and saves a redundant HBM read plus a second kernel launch later. (This dual-layout-in-one-pass trick isn't MXFP8-specific — it's also how blockwise FP8 handles the same orthogonal-layout problem.) Depending on the implementation, the Fprop copy may be freed after Fprop or kept alongside the Wgrad copy for the rest of the step; either policy is valid.
 
@@ -259,17 +254,17 @@ In practice we don't pay this twice: the forward pass quantizes X into both layo
 
 Dgrad has the same orthogonal-layout issue as Wgrad, but applied to W instead of X. Fprop used W tiled per-column in the W-frame; Dgrad needs  $ W^{\top} $ tiled per-column in the  $ W^{\top} $-frame, which corresponds to W tiled per-row, physically a different set of tiles than Fprop used. The contracted-dim rule also forces dY to flip from per-column (Wgrad) to per-row (Dgrad).
 
-Dgrad:  $ dX = dY \cdot W^\top $  $ dY \to dY_\bullet $ in E4M3,  $ W^\top \to (W^\top)_\bullet $ in E4M3
+Dgrad:  $ dX = dY \cdot W^\top $  $ dY \to dY_{\rule{0.55em}{0.11em}} $ in E4M3,  $ W^\top \to (W^\top)_{\rule{0.55em}{0.11em}} $ in E4M3
 
 dY is usually quantized in both layouts at once via a fused kernel in the backward pass, the same dual-pass trick.  $ W^{\top} $ is trickier: in Blockwise FP8's Dgrad we could in principle transpose the existing quantized weights, because the 2D-block layout is transpose-symmetric. In MXFP8, with 1D blocks, in general you cannot derive the column-direction quantization from the row-direction one (or vice versa). So there is engineering freedom in how to handle it:
 
-• Quantize W into both layouts during forward and keep both alive through backward. Total FP8 weight memory comes out at roughly the same as BF16 (two 8-bit copies plus a small per-block scale overhead). This is what TransformerEngine does by default, as we noted earlier.
+- Quantize W into both layouts during forward and keep both alive through backward. Total FP8 weight memory comes out at roughly the same as BF16 (two 8-bit copies plus a small per-block scale overhead). This is what TransformerEngine does by default, as we noted earlier.
 
 - Drop the Fprop layout  $ W_{\blacksquare} $ after Fprop and keep only  $ (W^{\top})_{\blacksquare} $ for Dgrad (especially helpful when distributed sharding isn't a concern).
 
-• Keep only the BF16 master and re-quantize  $ (W^{\top})_{\bullet} $ on demand at the start of Dgrad.
+- Keep only the BF16 master and re-quantize  $ (W^{\top})_{\rule{0.55em}{0.11em}} $ on demand at the start of Dgrad.
 
-• And so on.
+- And so on.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2cfc6b53-3d83-4244-a97c-2a7de39c67ff/markdown_3/imgs/img_in_image_box_91_296_362_698.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-30T08%3A43%3A17Z%2F-1%2F%2F92925f07ba02551898f3d4cf684487714a2f06d1f4511aac77a868a8566c0874" alt="Image" width="22%" /></div>
 
@@ -307,9 +302,9 @@ That's about 0.02% apart. The 2D  $ 128 \times 128 $ block amortizes the per-blo
 
 For activations and gradients we use 1D blocks in both blockwise and MXFP8, and memory consumption doesn't depend on quantization direction.
 
-• Blockwise FP8: 1D 128-element block with an FP32 scale:  $ M_{X}^{\text{BlockFP8}} = 4 \cdot \frac{nm}{128} + nm = \frac{nm}{32} + nm $ bytes.
+- Blockwise FP8: 1D 128-element block with an FP32 scale:  $ M_{X}^{\text{BlockFP8}} = 4 \cdot \frac{nm}{128} + nm = \frac{nm}{32} + nm $ bytes.
 
-• MXFP8: 1D 32-element block with an E8M0 scale:  $ M_X^{MXFP8} = \frac{nm}{32} + nm $ bytes.
+- MXFP8: 1D 32-element block with an E8M0 scale:  $ M_X^{MXFP8} = \frac{nm}{32} + nm $ bytes.
 
 So  $ \frac{M_{X}^{\text{BlockFP8}}}{M_{X}^{\text{MXFP8}}} = 1 $. For activations and gradients the two block-scaled recipes use  $ \text{exactly} $ the same  $ \text{memory} $: scale overhead works out to  $ \frac{1}{32} $ byte per element either way (4 bytes / 128 elements = 1 byte / 32 elements).
 
@@ -399,13 +394,13 @@ If you found this useful, follow me on X, where I post interesting papers and my
 
 ##### Specs and standards
 
-• OCP Microscaling (MX) Formats Specification, v1.0 — Open Compute Project, 2023. Defines MXFP8, MXFP6, MXFP4, MXINT8, and the E8M0 shared-exponent scale used in this post's MXFP8 section. Spec PDF.
+- OCP Microscaling (MX) Formats Specification, v1.0 — Open Compute Project, 2023. Defines MXFP8, MXFP6, MXFP4, MXINT8, and the E8M0 shared-exponent scale used in this post's MXFP8 section. Spec PDF.
 
-• OCP 8-bit Floating Point (OFP8) Specification, v1.0 — Open Compute Project, 2023. Defines E4M3 and E5M2, including the modified E4M3 encoding that gives max = 448. Spec PDF.
+- OCP 8-bit Floating Point (OFP8) Specification, v1.0 — Open Compute Project, 2023. Defines E4M3 and E5M2, including the modified E4M3 encoding that gives max = 448. Spec PDF.
 
 ##### Hardware
 
-• NVIDIA Hopper architecture: FP8 data format — NVIDIA Developer Blog, 2022.
+- NVIDIA Hopper architecture: FP8 data format — NVIDIA Developer Blog, 2022.
 
 First NVIDIA tensor cores with native FP8 (E4M3 / E5M2) support. Article.
 
@@ -417,7 +412,7 @@ First NVIDIA tensor cores with native FP8 (E4M3 / E5M2) support. Article.
 
 Original proposal for E4M3 / E5M2 element formats and per-tensor scaling for training. arXiv:2209.05433.
 
-• DeepSeek-V3 Technical Report — DeepSeek-AI et al., 2024. Frontier-scale FP8 pretraining run that popularized the blockwise recipe ( $ 1 \times 128 $ activation/gradient tiles,  $ 128 \times 128 $ weight blocks, FP32 scales). arXiv:2412.19437.
+- DeepSeek-V3 Technical Report — DeepSeek-AI et al., 2024. Frontier-scale FP8 pretraining run that popularized the blockwise recipe ( $ 1 \times 128 $ activation/gradient tiles,  $ 128 \times 128 $ weight blocks, FP32 scales). arXiv:2412.19437.
 
 ##### Software
 
@@ -425,11 +420,11 @@ Original proposal for E4M3 / E5M2 element formats and per-tensor scaling for tra
 
 ## Background
 
-• MIT 6.5940 — TinyML and Efficient Deep Learning Computing — Song Han, MIT, Fall 2024. Quantization basics. Course page.
+- MIT 6.5940 — TinyML and Efficient Deep Learning Computing — Song Han, MIT, Fall 2024. Quantization basics. Course page.
 
 ##### Models cited
 
-• Microsoft MAI-Thinking 1 — an example of per-tensor FP8 in a modern LLM.
+- Microsoft MAI-Thinking 1 — an example of per-tensor FP8 in a modern LLM.
 
 Technical report.
 
