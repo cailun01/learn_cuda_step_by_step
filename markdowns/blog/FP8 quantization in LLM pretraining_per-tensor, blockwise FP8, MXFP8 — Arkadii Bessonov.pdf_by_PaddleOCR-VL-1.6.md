@@ -6,7 +6,7 @@ link: https://arkadii.be/blog/fp8-quantization-in-llm-pretraining/
 
 ## Introduction
 
-#### Motivation
+### Motivation
 
 Modern LLMs are very large, and the cost of pretraining them is one of the field's central constraints. Reduced-precision number formats are one of the most promising directions to reduce that cost: faster computation and less traffic across the wires. For example, an FP8 matmul moves roughly half the bytes of a BF16 one and runs on faster hardware paths built specifically for it. At the scale of a frontier pretraining run it is a game-changer.
 
@@ -16,7 +16,7 @@ This post tries to make the whole picture concrete and visual: how quantization 
 
 > **Scope**. Everything below assumes the dense matmul case; the intuition transfers directly to one expert of an MoE layer. I cover only FP8 here, because FP4 deserves a separate post.
 
-#### Why you can't just `.to(dtype)`
+### Why you can't just `.to(dtype)`
 
 With BF16, dropping precision is trivial: `tensor.to(torch.bfloat16)` and you're done. BF16 keeps all 8 exponent bits of FP32, so the dynamic range survives intact; you just get a coarser mantissa. FP16 needs global loss scaling because its 5-bit exponent leaves gradients underflowing, but BF16 has largely displaced it, so the practical reflex is "just call `.to(dtype)`".
 
@@ -36,7 +36,7 @@ A plain cast to E4M3 doesn't work. A typical weight tensor sits near or below E4
 
 Before getting into the FP8 variants themselves, let's pin down the minimal computation model we will use here.
 
-#### One matmul, no architecture
+### One matmul, no architecture
 
 To keep this concrete and architecture-agnostic, the whole post lives inside a single abstract linear layer:
 
@@ -164,7 +164,7 @@ Per-tensor scaling has a simple enough structure to adapt to almost any distribu
 
 However, one scale has to cover every value in the tensor, which makes the scheme fragile to outliers. A single unusually large element stretches the scale to fit it, and everything smaller gets crushed toward zero (see Representation ranges for a comparison across recipes). The finer-grained schemes later in this post exist precisely to fix that. But per-tensor is still the right baseline, and for runs that aren't enormous it can work perfectly well.
 
-#### Blockwise FP8
+### Blockwise FP8
 
 Per-tensor's outlier fragility is what motivates the next step: instead of one scale for the whole tensor, attach a scale to each block of values. An outlier then stretches only its own block's scale, and the rest of the tensor keeps its dynamic range intact. The approach became popular after the DeepSeek-V3 technical report, which showed FP8 working reliably for a frontier-scale pretraining run. In exchange for the extra outlier safety, we introduce some complexity in the quantization kernels and a small per-block scale overhead.
 
@@ -224,7 +224,7 @@ The 2D-block weight tiling is theoretically symmetric under transposition:  $ W^
 <div style="text-align: center;"><div style="text-align: center;">Figure 6. Blockwise FP8 per-column tiling: each  $ * $1D $ * $ tile with its own FP32 scale.</div> </div>
 
 
-#### MXFP8
+### MXFP8
 
 MXFP8 builds on the general FP8 quantization mechanism, but at a finer granularity and with a different scale dtype than blockwise FP8 explained above. Every tensor is quantized in fixed  $ \mathbf{1D} $ blocks of 32 elements, and each block's scale is stored in  $ \mathbf{E8M0} $ — 8 bits of pure exponent, no mantissa or sign, encoding one of 255 powers of two  $ 2^k $ for  $ k \in \{-127, \ldots, 127\} $ (range  $ 2^{-127} \approx 5.9 \cdot 10^{-39} $ to  $ 2^{127} \approx 1.7 \cdot 10^{38} $). So every scale lands exactly on a power of two — adjacent representable scales differ by a factor of 2. The scale itself is less precise than blockwise FP8's FP32 scale, but the finer granularity localizes outliers to smaller regions, reducing their impact on the rest of the tensor.
 
