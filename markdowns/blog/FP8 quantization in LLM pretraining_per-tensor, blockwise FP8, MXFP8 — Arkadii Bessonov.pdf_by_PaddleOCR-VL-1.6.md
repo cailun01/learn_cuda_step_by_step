@@ -135,6 +135,10 @@ For Wgrad we use the activation  $ X $ and the output gradient  $ dY $:
 
 Gradients are the opposite of weights and activations: they tolerate coarser precision well, but span a wide range of magnitudes and can't afford to underflow to zero on the small end, so they want exponent bits over mantissa bits (E5M2). Figure 3 shows the per-tensor gradient layout — same as weights and activations, but the FP8 tensor uses E5M2 instead. X stays in E4M3 and is usually already saved from the forward pass in FP8.
 
+<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//b2ac1fc1-bf94-4f4f-bcbc-ada93cfc4398/markdown_1/imgs/img_in_image_box_782_514_1029_925.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-30T08%3A43%3A15Z%2F-1%2F%2F4d51652714d7c7298b540c1d513af61ac6065039aa4929b65b181d5a32d32820" alt="Image" width="20%" /></div>
+
+<div style="text-align: center;"><div style="text-align: center;">Figure 3. Per-tensor FP8 gradient scaling: one FP32 scalar for the entire tensor.</div> </div>
+
 This split is really a symptom of per-tensor scaling rather than a property of gradients themselves. With a single scale stretched across an entire tensor, that one scale has to cover the gradient's full dynamic range with no local adaptation — which is exactly what forces the wider-range E5M2. As we'll see, once the scale becomes fine-grained (blockwise, then MXFP8), the range is absorbed locally and this pressure disappears: those schemes drop E5M2 and run gradients in E4M3 too.
 
 #### Dgrad
@@ -142,13 +146,6 @@ This split is really a symptom of per-tensor scaling rather than a property of g
 For Dgrad we need the weight  $ W^{\top} $ and the gradient  $ dY $. The weight stays in E4M3 (as discussed in the Fprop section) and  $ dY $ stays in E5M2 (as discussed in the Wgrad section):
 
 <div style="text-align: center;"><div style="text-align: center;">Dgrad:  $ dX = dY \cdot W^{\top} $  $ dY \to \mathrm{E5M2} $,  $ W^{\top} \to \mathrm{E4M3} $</div> </div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//b2ac1fc1-bf94-4f4f-bcbc-ada93cfc4398/markdown_1/imgs/img_in_image_box_782_514_1029_925.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-30T08%3A43%3A15Z%2F-1%2F%2F4d51652714d7c7298b540c1d513af61ac6065039aa4929b65b181d5a32d32820" alt="Image" width="20%" /></div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 3. Per-tensor FP8 gradient scaling: one FP32 scalar for the entire tensor.</div> </div>
-
 
 Two properties make per-tensor scaling exceptionally clean at the matmul level.
 
@@ -194,7 +191,7 @@ Figure 4 shows the 2D weight tiling and Figure 5 shows the 1D per-row activation
 
 In blockwise FP8, the Wgrad operand layouts are slightly less obvious. Recall the contracted-dim principle: the scale must be constant along the axis the sum runs over. The DeepSeek team also argued that quantizing gradients in 2D blocks is unstable, so $dY$ has to be 1D. The de facto standard is to keep activations 1D as well. With both constraints active, the only tile direction that works for $X^{\prime}$ in Wgrad is *along its rows*, i.e. $X$ quantized per-column ($X_{\rule{0.11em}{0.55em}}$, Figure 6). The same constraint forces $dY$ to be quantized per-column (Figure 6) as well.
 
-Wgrad:  $ dW = X^\top \cdot dY \quad X^\top \to (X^\top)_{\rule{0.55em}{0.11em}} $ in $E4M3$,  $ dY \to dY_{\rule{0.55em}{0.11em}} $ in $E4M3$
+Wgrad:  $ dW = X^\top \cdot dY \quad X^\top \to (X^\top)_{\rule{0.55em}{0.11em}} $ in $E4M3$,  $ dY \to dY_{\rule{0.11em}{0.55em}} $ in $E4M3$
 
 Different kernel implementations may impose their own physical-layout requirements (transposes, swizzling, etc.), but the logical pattern matches what's shown above.
 
@@ -205,11 +202,6 @@ Dgrad is structurally similar to Fprop:
 Dgrad:  $ dX = dY \cdot W^\top $  $ dY \to dY_{\rule{0.55em}{0.11em}} $ in E4M3,  $ W^\top \to W_\blacksquare^\top $ in E4M3
 
 The 2D-block weight tiling is theoretically symmetric under transposition:  $ W^{\top} $'s quantization would be derivable from  $ W $'s FP8 data and scale-block layout with both axes flipped, no re-quantization needed. In practice, implementations often don't exploit this and store both transpose-pair quantizations of  $ W $ side by side, the same dual-storage trick used in MXFP8 below. TransformerEngine's blockwise mode does this by default during training (though in principle one layout would suffice, since the transpose can be derived from it later). The contracted-dim principle pins  $ dY $ to per-row,  $ dY_{\rule{0.55em}{0.11em}}$, the same layout as  $ X $ in Fprop, shown in Figure 5.  $ W^{\top} $ uses the same 2D layout shown in Figure 4.
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2cfc6b53-3d83-4244-a97c-2a7de39c67ff/markdown_0/imgs/img_in_image_box_85_1023_326_1431.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-30T08%3A43%3A14Z%2F-1%2F%2F9f18108762e21c8365fbe95f123b75d54c05fb8818b4f145d8122d9254ac67cf" alt="Image" width="20%" /></div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 4. Blockwise FP8 **2D** tiling: square blocks, each with its own FP32 scale.</div> </div>
 
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2cfc6b53-3d83-4244-a97c-2a7de39c67ff/markdown_0/imgs/img_in_image_box_439_1021_656_1428.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-06-30T08%3A43%3A14Z%2F-1%2F%2F81f8a82cf596084c97b8df0c5497d4d35c793fb414190009ac019ee83bd8a87b" alt="Image" width="18%" /></div>
