@@ -12,53 +12,7 @@ ISBN 978-1-939133-55-7
 
 Open access to the Proceedings of the 20th USENIX Symposium on Operating Systems Design and Implementation is sponsored by
 
-# Tessera: A Holistic Pipeline Parallelism Framework for Trillion-Parameter Heterogeneous MoE Training (Operational Systems)
-
-Weifang Hu $ ^{*} $
-
-SCTS/BDTS, HUST
-
-Xiulong Yuan
-
-Alibaba Cloud
-
-Langshi Chen $ ^{*} $
-
-Alibaba Cloud
-
-Li Tian
-
-Alibaba Cloud
-
-Man Yuan $ ^{*} $
-
-Alibaba Cloud
-
-Yong Li
-
-Alibaba Cloud
-
-Youyang Yao
-
-Alibaba Cloud
-
-Wei Lin
-
-Alibaba Cloud
-
-Xuanhua Shi $ ^{\dagger} $
-
-SCTS/BDTS, HUST
-
-Zhengping Qian $ ^{\dagger} $
-
-Alibaba Cloud
-
 ## Abstract
-
-Jingren Zhou
-
-Alibaba Cloud
 
 Training trillion-parameter models relies on pipeline parallelism to scale across thousands of accelerators. However, architectures exemplified by the Qwen family are evolving from uniform Transformer blocks into heterogeneous compositions that combine sparse Mixture-of-Experts (MoE) with different attention variants. This heterogeneity breaks the uniformity assumption behind existing pipeline systems: partitions chosen from serial layer costs become imbalanced after communication is overlapped with computation, because different layer combinations hide different fractions of their communication. Furthermore, at the scale of 10K+ GPUs, MoE routing variation adds a runtime source of stalls, creating transient idle slots that static plans cannot anticipate.
 
