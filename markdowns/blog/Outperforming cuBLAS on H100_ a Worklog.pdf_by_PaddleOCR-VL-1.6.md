@@ -75,7 +75,7 @@ Let's go over some H100  [specifications](https://developer.nvidia.com/blog/nvid
 H100 comes in two variants: PCIe and SXM. They are very similar, except that the SXM variant is slightly faster. My machine has H100 SXM, which has the following specs:
 
 - 132 Streaming Multiprocessors(SM)
-- 1024 threads per SM
+- 1024 threads per SM（笔记：原作者写错；正确应为 Max threads / SM = 2048）
 - **4 Tensor Cores per SM**
 - 80GB High Bandwidth Memory (3.35TB/s)
 - 256KB combined Shared Memory + L1 cache per SM
@@ -109,10 +109,13 @@ This executes a matrix-multiply operation $C = A*B + C$ with m=64, n=16 and k=16
 - C: mxn matrix of 32-bit float type stored in registers.
 
 Storing A and B needs  $ (64 \times 16 + 16 \times 16) \times 2 $ bytes = 2.5KB shared memory.
+>（笔记：×2 是因为每个 bf16 占 2 字节；(1024+256)×2 = 2560 B = 2.5 KB）
 
 Storing C will need  $ 64 \times 16 = 1024 $ registers.
+>（笔记：背景——CUDA/PTX 的寄存器文件以 32-bit 为基本单位，一个 fp32 正好占 1 个寄存器。本指令里 C 是 64×16 的 fp32 累加器，共 1024 个元素，因此整块 C 一共要 1024 个寄存器槽位。前因后果：这 1024 不是“每个线程要 1024 个寄存器”，而是把整张 C 表格摊给一个 warp-group（128 线程）合起来存；每个线程只拿其中一部分，平均 1024/128 = 8 个寄存器/线程。原文下一句才开始解释为何必须这样分配。）
 
 Note that a single gpu thread can only store upto 256 registers - hence tensor core instructions require storing C over 128 threads in a SM! Note that a warp = 32 threads, so 128 threads will comprise 4 warps. A group of 4 warps is called a **warp-group** in Hopper architecture. When we distribute C over a warp-group, each thread needs 1024/128 = 8 registers - which is a much resonable number. Note that the instruction is called `wgmma` which stands for warp-group-matrix-multiply-add.
+>（笔记：1024 > 256，单线程装不下全部 C。仅按寄存器算至少要 4 个线程，但 wgmma 规定必须由一个 warp-group = 4 warps × 32 = 128 线程执行。原文 “128 threads in a SM” 不准确，应指跑在某个 SM 上的 warp-group。于是 1024/128 = 8 regs/thread。）
 
 ### Asynchrony
 
