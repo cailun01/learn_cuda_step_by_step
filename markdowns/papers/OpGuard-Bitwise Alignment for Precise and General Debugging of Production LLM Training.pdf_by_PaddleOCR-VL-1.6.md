@@ -1,19 +1,5 @@
 # OPGUARD: Bitwise Alignment for Precise and General Debugging of Production LLM Training
 
-Ziming Zhou and Yinjie Zhao, University of Michigan; Hang Zhu, Wenxiao Wang, Zhihao Bai, Yun Zhang, Shuguang Wang, and Haibin Lin, ByteDance Seed; Peng Huang, University of Michigan
-
-https://www.usenix.org/conference/osdi26/presentation/zhou-ziming
-
-This paper is included in the Proceedings of the 20th USENIX Symposium on Operating Systems Design and Implementation.
-
-July 13-15, 2026 · Seattle, WA, USA
-
-ISBN 978-1-939133-55-7
-
-Open access to the Proceedings of the 20th USENIX Symposium on Operating Systems Design and Implementation is sponsored by
-
-# OPGUARD: Bitwise Alignment for Precise and General Debugging of Production LLM Training
-
 Ziming Zhou $ ^{1} $, Yinjie Zhao $ ^{1} $, Hang Zhu $ ^{2} $, Wenxiao Wang $ ^{2} $, Zhihao Bai $ ^{2} $, Yun Zhang $ ^{2} $, Shuguang Wang $ ^{2} $, Haibin Lin $ ^{2} $, Peng Huang $ ^{1} $
 
  $ ^{1} $University of Michigan   $ ^{2} $ByteDance Seed
@@ -83,7 +69,7 @@ In summary, this paper makes the following contributions:
 
 In summary, this paper makes the following contributions:
 
-• We formulate bitwise alginment as a new correctness oracle and practical debugging primitive for LLM training.
+- We formulate bitwise alginment as a new correctness oracle and practical debugging primitive for LLM training.
 
 - We evaluate OPGUARD across production pre-training and post-training pipelines in ByteDance as well as open-source stacks. The results demonstrate its impact.
 
@@ -688,7 +674,7 @@ Portability. For NPUs and other emerging XPU architectures, we are implementing 
 
 Extraction of Instrumentation Entries. For each operator recorded during preflight tracing, OPGUARD re-parses the corresponding source file using both the abstract syntax tree (AST) and the concrete syntax tree (CST). The recognizer identifies the smallest AST node representing the operator and emits an InstrumentationEntry containing:
 
-• operator form (call, assignment, augmented assignment, subscript write);
+- operator form (call, assignment, augmented assignment, subscript write);
 
 symbol and attribute names:
 

@@ -14,9 +14,9 @@ A common approach to managing this complexity is the bulk synchronous parallel (
 
 In this paper, we identify three sources of this inefficiency, which we term the “Three Taxes.” These taxes explain the performance gap between the simplified BSP model and the hardware’s actual capabilities. The three taxes are:
 
-• Kernel Launch Overhead Tax: The cumulative cost of starting separate GPU kernels for each computation and communication stage.
+- Kernel Launch Overhead Tax: The cumulative cost of starting separate GPU kernels for each computation and communication stage.
 
-• Bulk Synchronous Tax: The idle time created when faster GPUs are forced to wait for the slowest GPU at global synchronization points.
+- Bulk Synchronous Tax: The idle time created when faster GPUs are forced to wait for the slowest GPU at global synchronization points.
 
 - Inter-Kernel Data Locality Tax: The performance loss from moving intermediate data to slower off-chip memory between separate computation and communication kernels.
 
@@ -42,9 +42,9 @@ Triton is a Python-based language and compiler that enables researchers and deve
 
 To execute tasks in parallel, multiple GPUs must synchronize and exchange data. This is typically managed through collective operations. Popular libraries like RCCL (for AMD GPUs) and NCCL (for NVIDIA GPUs) implement a suite of these collectives. Common examples include:
 
-• All-Gather: Each GPU starts with a distinct data shard and ends up with a complete copy of the all the shards gathered from all the participating GPUs (see Figure 1).
+- All-Gather: Each GPU starts with a distinct data shard and ends up with a complete copy of the all the shards gathered from all the participating GPUs (see Figure 1).
 
-• All-Reduce: Data from all GPUs is combined via a specified operation (e.g., sum, max), and the result is shared back such that every participating GPU ends up with a complete copy of the final result.
+- All-Reduce: Data from all GPUs is combined via a specified operation (e.g., sum, max), and the result is shared back such that every participating GPU ends up with a complete copy of the final result.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//57024ff7-9108-4a50-8cf5-025bda94529e/markdown_1/imgs/img_in_image_box_647_129_1044_234.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-05-31T08%3A23%3A05Z%2F-1%2F%2Fa9d47aa852d67e75d85230785cbce653aff7aaded62630ddaabae327432fed85" alt="Image" width="32%" /></div>
 
@@ -366,7 +366,7 @@ The results validate the evolutionary approach:
 
 - Fine-Grained Waits: By introducing Fine-Grained Waits, we can observe a consistent performance improvement over the baseline. This demonstrated the benefit of tackling the consumer side of the Bulk Synchronous Tax, allowing the consumer kernel to process a tile as soon as it arrives.
 
-• Fused Kernels: This final step eliminates the separate All-Gather Kernel entirely, tackling the Kernel Launch tax. The sender part of the Bulk-Synchronous Tax is also avoided. This cumulative effect of eliminating all three taxes results in the highest performance gains across all sequence lengths.
+- Fused Kernels: This final step eliminates the separate All-Gather Kernel entirely, tackling the Kernel Launch tax. The sender part of the Bulk-Synchronous Tax is also avoided. This cumulative effect of eliminating all three taxes results in the highest performance gains across all sequence lengths.
 
 In addition to comparing against the baseline, we evalu-
 

@@ -38,7 +38,7 @@ In summary, our contributions are as follows:
 
 - We showcase that our models achieve state of the art results on test sets: perplexity on WikiText103 (10.8 ppl), accuracy on LAMBADA (66.5%), and accuracy on RACE (90.9%).
 
-• We open source our code along with the training and evaluation pipelines at https://github.com/NVIDIA/Megatron-LM
+- We open source our code along with the training and evaluation pipelines at https://github.com/NVIDIA/Megatron-LM
 
 ## 2. Background and Challenges
 

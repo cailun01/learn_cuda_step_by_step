@@ -36,7 +36,7 @@ Based on the signaling mechanism, we observe the inherent "wave" pattern on top 
 
 In summary, this paper makes the following contributions:
 
-• We introduce a novel signaling-based design, FlashOverlap, to achieve computation-communication overlap, characterized by tile-wise overlapping, interference-free computation, and communication agnosticism.
+- We introduce a novel signaling-based design, FlashOverlap, to achieve computation-communication overlap, characterized by tile-wise overlapping, interference-free computation, and communication agnosticism.
 
 Based on the signaling mechanism, we demonstrate that the tile-wise signaling can be resolved into waves to mitigate communication fragmentation. Besides, we employ a pair of pre-communication and post-communication reordering operations to ensure communication continuity, and the overhead of both is optimized via kernel fusion.
 
@@ -72,7 +72,7 @@ Based on the signaling mechanism, we demonstrate that the tile-wise signaling ca
 
 - We enable the design of FlashOverlap to be tunable via wave grouping, and propose a predictive search method to optimize the wave group size selection.
 
-• We conduct experiments to evaluate FlashOverlap, the results demonstrate that FlashOverlap delivers 69-98% of the theoretical performance and achieves up to  $ 1.65 \times $ speedup through computation-communication overlap.
+- We conduct experiments to evaluate FlashOverlap, the results demonstrate that FlashOverlap delivers 69-98% of the theoretical performance and achieves up to  $ 1.65 \times $ speedup through computation-communication overlap.
 
 ## 2 Background
 
@@ -100,11 +100,11 @@ The underlying behaviours of inter-GPU communication vary significantly across d
 
 In multi-GPU computing systems, each GPU is responsible for only part of the overall computation, thereby necessitating communication for data exchange and synchronization. Such a pattern is highly prevalent, as illustrated in the following cases:
 
-• GEMM+AllReduce: Applying parallelism methods to model inference or training frequently triggers an AllReduce primitive after a GEMM. Specifically, the tensor parallelism (TP) needs an AllReduce operation to reduce the GEMM partial results from all the GPUs in the parallel group [36], and the data parallelism (DP) uses an AllReduce operation to compute gradient summation across all GPUs [37]. GEMM+AllReduce is widely utilized in multi-GPU computing, but it incurs significant communication overhead due to the high complexity of the AllReduce primitive.
+- GEMM+AllReduce: Applying parallelism methods to model inference or training frequently triggers an AllReduce primitive after a GEMM. Specifically, the tensor parallelism (TP) needs an AllReduce operation to reduce the GEMM partial results from all the GPUs in the parallel group [36], and the data parallelism (DP) uses an AllReduce operation to compute gradient summation across all GPUs [37]. GEMM+AllReduce is widely utilized in multi-GPU computing, but it incurs significant communication overhead due to the high complexity of the AllReduce primitive.
 
-• GEMM+ReduceScatter: In model training with TP, AllReduce is typically decomposed into a ReduceScatter and an AllGather, and the ReduceScatter and its preceding GEMM form a GEMM+ReduceScatter pattern. Besides, the backward pass of fully shared data parallelism (FSDP) performs ReduceScatter on weight gradients after GEMM computation [38].
+- GEMM+ReduceScatter: In model training with TP, AllReduce is typically decomposed into a ReduceScatter and an AllGather, and the ReduceScatter and its preceding GEMM form a GEMM+ReduceScatter pattern. Besides, the backward pass of fully shared data parallelism (FSDP) performs ReduceScatter on weight gradients after GEMM computation [38].
 
-• GEMM+All-to-All: The widely adopted Mixture-of-Experts (MoE) models [39] typically employ expert parallelism (EP) to distribute experts across multiple GPUs. In this paradigm, as data is dynamically routed to specific experts on particular GPUs, an All-to-All communication operation is necessary to transfer the processed data back to the original GPUs after expert computation. Specifically, the MoE part contains linear layers, which leads to the GEMM+All-to-All pattern. Notably, the dynamic routing mechanism creates inherent workload imbalance among GPUs, exacerbating the existing communication overhead.
+- GEMM+All-to-All: The widely adopted Mixture-of-Experts (MoE) models [39] typically employ expert parallelism (EP) to distribute experts across multiple GPUs. In this paradigm, as data is dynamically routed to specific experts on particular GPUs, an All-to-All communication operation is necessary to transfer the processed data back to the original GPUs after expert computation. Specifically, the MoE part contains linear layers, which leads to the GEMM+All-to-All pattern. Notably, the dynamic routing mechanism creates inherent workload imbalance among GPUs, exacerbating the existing communication overhead.
 
 ### 2.4 Related Works
 

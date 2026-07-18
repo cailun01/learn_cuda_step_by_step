@@ -274,7 +274,7 @@ In this section, we answer the following questions:
 
 - How much does Perseus reduce megakernel latency across transports and scales (\$6.2)?
 
-• What is the contribution of each optimization ( $ §6.3 $?)
+- What is the contribution of each optimization ( $ §6.3 $?)
 
 - Is Perseus robust to expert routing skew ( $ §6.4 $?)
 

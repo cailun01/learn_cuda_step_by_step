@@ -225,11 +225,11 @@ Example. Figure 3 shows the joint forward-backward graph of two layers. The elem
 
 Our Method. We present a novel algorithm that formulates partitioning as an integer linear programming problem that offers three key benefits:
 
-• Feasibility: The requirements including acyclic are encoded as ILP constraints.
+- Feasibility: The requirements including acyclic are encoded as ILP constraints.
 
-• Optimum: The objective function maximizes saved memory access through fusion in each partition.
+- Optimum: The objective function maximizes saved memory access through fusion in each partition.
 
-• Extensibility: Additional requirements and heuristics can be easily encoded as constraints.
+- Extensibility: Additional requirements and heuristics can be easily encoded as constraints.
 
 With the "Extensibility", the partitioner can easily incorporate constraints and heuristics from the EVT abstraction and custom objectives.
 
@@ -239,9 +239,9 @@ In this section, we first discuss the ILP formulation following Nossack and Pesc
 
 Let $D = (V, A)$ be the topological sorted computation graph with node set $V = \{v_1, ..., v_n\}$ and edge set $A \subseteq \{(v_i, v_j) | v_i, v_j \in V\}$. The objective is to find disjoint partitions $\{V_1, ..., V_k\}$ of $D$ under certain constraints and heuristics, such that each partition can be fused. The benefit is the sum of memory access caused by the internal edges within each partition. Therefore, we assign each edge an edge weight $c_{ij} \in \mathbb{N}^+$ describing the size of the tensor passed long it. Following Nossack et al. [19], four types of decision variables are defined:
 
-•  $ x_{is} \in \{0,1\} $:  $ x_{is} = 1 $ when node  $ v_i \in V $ in cluster  $ V_s $.
+-  $ x_{is} \in \{0,1\} $:  $ x_{is} = 1 $ when node  $ v_i \in V $ in cluster  $ V_s $.
 
-•  $ z_{ijs} \in \{0,1\} $:  $ z_{ijs} = 1 $ indicates both nodes  $ v_i, v_{j\neq i} \in V $ belong to cluster  $ V_s $.
+-  $ z_{ijs} \in \{0,1\} $:  $ z_{ijs} = 1 $ indicates both nodes  $ v_i, v_{j\neq i} \in V $ belong to cluster  $ V_s $.
 
  $ y_{st} \in \{0,1\}: y_{st} = 1 $ identifies there is an edge between the nodes of cluster  $ V_s $ and  $ V_{t \neq s} $.
 
@@ -389,13 +389,13 @@ Theorem 4.1. Algorithm 2 returns the global optimal and feasible solution when i
 
 Figure 5 uses component 1 from Figure 4 as an illustrative example. A node is a descendant if it has an incoming edge from the component (e.g. "mm2"), and it is an ancestor if it has an outgoing edge to the component (e.g. "dtanh"). We construct the edges in 3 steps:
 
-• Identify all the ancestors and descendants of the current component (line 5,6).
+- Identify all the ancestors and descendants of the current component (line 5,6).
 
 Modify D by replacing any edges that can be fused with bidirectional edges (line 4, 10).
 
 The intuition is that the solutions from Figure 5 are feasible and optimal if the acyclic constraint is neither loosened nor tightened. In other words, a cycle exists in Figure 4 involving nodes in component 1 is a sufficient and necessary condition for a cycle exists in Figure 5.
 
-• Add edges from any descendants to any ancestors if a path exists in the modified graph between them(line 11), e.g. the edge  $ mm2 \rightarrow dtanh $ in Figure 5.
+- Add edges from any descendants to any ancestors if a path exists in the modified graph between them(line 11), e.g. the edge  $ mm2 \rightarrow dtanh $ in Figure 5.
 
 Ancestors and descendants serve as auxiliary nodes. If a fusion in component 1 creates a cycle involving nodes outside the component, the cycle must contain pairs of descendants and ancestors. We then use these as boundaries to break the cycle into paths within and outside the component. The condition becomes: a path exists in Figure 4 between any pair of descendants and ancestors is a sufficient and necessary condition for a path to exist in Figure 5 with the same source and target.
 
@@ -683,7 +683,7 @@ This artifact contains the source code of EVT, including the Dockerfile to setup
 
 - Program: The EVT_AE/python contains the source code of the EVT compiler. EVT_AE/src includes additional CUDA source code. The benchmarks used for evaluation can be found in EVT_AE/benchmark.
 
-• Data set: ogbn-mag.
+- Data set: ogbn-mag.
 
 - Run-time environment: All the dependencies are provided through Dockerfile. The results are evaluated under driver verion 530.30.02, CUDA 12.1.
 
@@ -691,15 +691,15 @@ Hardware: A single A100-SXM4-40GB is required.
 
 - Output: Two figures similar to Figure 12 and Figure 13-17 will be generated under the  $ EVT\_AE/ $ directory.
 
-• Experiments: Bash scripts figure12.sh and figure13_17.sh are included. EVT_AE/README.md provides more detailed instructions.
+- Experiments: Bash scripts figure12.sh and figure13_17.sh are included. EVT_AE/README.md provides more detailed instructions.
 
-• How much disk space required (approximately)?: less than 50 GB.
+- How much disk space required (approximately)?: less than 50 GB.
 
 - How much time is needed to prepare workflow (approximately): Less than 20 minutes to build the docker image.
 
-• How much time is needed to complete experiments (approximately): Around 2 hours.
+- How much time is needed to complete experiments (approximately): Around 2 hours.
 
-• Publicly available?: Yes.
+- Publicly available?: Yes.
 
 ### A.3 Description
 

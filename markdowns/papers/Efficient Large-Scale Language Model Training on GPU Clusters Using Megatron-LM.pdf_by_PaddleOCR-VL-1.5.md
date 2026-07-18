@@ -42,7 +42,7 @@ In addition, we studied the interaction between the various components affecting
 
 - The schedule used for pipeline parallelism has an impact on the amount of communication, the pipeline bubble size, and memory used to store activations. We propose a novel interleaved schedule that can improve throughput by as much as 10% compared to previously-proposed schedules [20, 30] with comparable memory footprint.
 
-• Values of hyperparameters such as microbatch size have an impact on the memory footprint, the arithmetic efficiency of kernels executed on the worker, and the pipeline bubble size. In our experiments, the optimal value of the microbatch size is problem-dependent and can increase throughput by 15%.
+- Values of hyperparameters such as microbatch size have an impact on the memory footprint, the arithmetic efficiency of kernels executed on the worker, and the pipeline bubble size. In our experiments, the optimal value of the microbatch size is problem-dependent and can increase throughput by 15%.
 
 - At scale, distributed training is communication-intensive. When training a trillion-parameter model on 3072 GPUs, our implementation used an effective bisection bandwidth of 892 GB/s for pipeline-parallel communication, and 13 TB/s for data-parallel communication. Using slower inter-node interconnects or more communication-intensive partitionings would hinder scaling performance.
 
@@ -161,13 +161,13 @@ We use the following notation in this section:
 
 -  $ (p, t, d) $: Parallelization dimensions. p for the pipeline-model-parallel size, t for the tensor-model-parallel size, and d for the data-parallel size.
 
-• n: Number of GPUs. We require  $ p \cdot t \cdot d = n $.
+- n: Number of GPUs. We require  $ p \cdot t \cdot d = n $.
 
-• B: Global batch size (provided as input).
+- B: Global batch size (provided as input).
 
-• b: Microbatch size.
+- b: Microbatch size.
 
-• m =  $ \frac{1}{b} \cdot \frac{B}{d} $: Number of microbatches in a batch per pipeline.
+- m =  $ \frac{1}{b} \cdot \frac{B}{d} $: Number of microbatches in a batch per pipeline.
 
 ### 3.2 Tensor and Pipeline Model Parallelism
 
@@ -267,13 +267,13 @@ We implemented three model-specific optimizations to the computation graph to at
 
 In this section, we seek to answer the following questions:
 
-• How well does PTD-P perform? Does it result in realistic end-to-end training times?
+- How well does PTD-P perform? Does it result in realistic end-to-end training times?
 
 - How well does pipeline parallelism scale for a given model and batch size? How much impact does the interleaved schedule have on performance?
 
 - How do different parallelization dimensions interact with each other? What is the impact of hyperparameters such as microbatch size?
 
-• What is the impact of the scatter-gather communication optimization? What types of limits do we put on hardware when running training iterations at scale?
+- What is the impact of the scatter-gather communication optimization? What types of limits do we put on hardware when running training iterations at scale?
 
 All of our results are run with mixed precision on the Selene supercomputer [8]. Each cluster node has 8 NVIDIA 80-GB A100 GPUs [6], connected to each other by NVLink and NVSwitch [9]. Each node has eight NVIDIA Mellanox 200Gbps HDR Infiniband HCAs for application communication, with an additional two HCAs per node for dedicated storage. The nodes are connected in a three-level (leaf, spine, core) fat-tree topology with 850 switches. This topology allows efficient all-reduce communication (dominant communication pattern in deep learning training). The cluster uses an all-NVME shared parallel filesystem for high-performance data access and storage. The peak device throughput of an A100 GPU with 16-bit precision is 312 teraFLOP/s. For most of our results, we report throughput per GPU. Aggregate throughput can be computed by multiplying with the number of GPUs used.
 
