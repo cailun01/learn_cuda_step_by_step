@@ -594,7 +594,7 @@ Note that the new API needs to be implemented in PTX. These are simple CUDA wrap
 
 ### Performance
 
-The new barrier API gives a nice 10% performance boost, getting us to 704 TFLOPS. We have now achieved 98% performance of cuBLAS. The remaining optimizations will give us smaller returns, but will slowly take us upto and further than cuBLAS.
+The new barrier API gives a nice 10% performance boost, getting us to **704 TFLOPS**. We have now achieved 98% performance of cuBLAS. The remaining optimizations will give us smaller returns, but will slowly take us upto and further than cuBLAS.
 
 ## Kernel 8: Thread Block Clusters
 
