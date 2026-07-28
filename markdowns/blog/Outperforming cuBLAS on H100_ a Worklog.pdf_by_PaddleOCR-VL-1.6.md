@@ -626,7 +626,7 @@ In order to use this, we will also need to synchronize barriers across different
 
 ### Performance
 
-This gets us to 734 TFLOPs. We are now doing slightly better than cuBLAS, at 102% of cuBLAS performance.
+This gets us to **734 TFLOPs**. We are now doing slightly better than cuBLAS, at 102% of cuBLAS performance.
 
 Note that it is possible to group cluster in different ways(horizontal tiles), and even using cluster of size 4 with 2x2 tiles clustered together. Our implementation supports all cluster shapes, but we found vertical clustering of 2 tiles to be the fastest. This compensates our uneven tile size(128 x 256). Using larger cluster sizes is much slower, likely due to expensive inter-SM synchronization.
 
@@ -680,7 +680,7 @@ ST(row, col+9, d[w/16][5]);
 
 ### Performance
 
-These optimizations together help us get from 734 TFLOPs to 747 TFLOPs. We have started seeing diminishing returns from our optimizations, but this doesn't stop us.
+These optimizations together help us get from 734 TFLOPs to **747 TFLOPs**. We have started seeing diminishing returns from our optimizations, but this doesn't stop us.
 
 ## Kernel 10: Async Stores
 
@@ -711,7 +711,7 @@ if (threadIdx.x == 128) {
 ```
 ### Performance
 
-This gets us to 758 TFLOPs, another 2% improvement. At this point, we are running out of more ideas, so let's bring in some big guns.
+This gets us to **758 TFLOPs**, another 2% improvement. At this point, we are running out of more ideas, so let's bring in some big guns.
 
 ## Kernel 11: Hilbert Curves
 
