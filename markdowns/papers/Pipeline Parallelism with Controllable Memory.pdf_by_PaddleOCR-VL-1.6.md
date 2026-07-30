@@ -1,5 +1,7 @@
 # Pipeline Parallelism with Controllable Memory
 
+> 笔记：[zbv.md](../../notes/paper_notes/parallelism/pp/zbv.md)
+
 Penghui Qi $ ^{*12} $, Xinyi Wan $ ^{*1} $, Nyamdavaa Amar $ ^{\dagger2} $, Min Lin $ ^{1} $
 
  $ ^{1} $Sea AI Lab  $ ^{2} $National University of Singapore

@@ -1,6 +1,6 @@
 # Pipeline Parallelism with Controllable Memory
 
-> 论文：[Pipeline Parallelism with Controllable Memory](../../../markdowns/papers/Pipeline%20Parallelism%20with%20Controllable%20Memory.pdf_by_PaddleOCR-VL-1.6.md)  
+> 论文：[Pipeline Parallelism with Controllable Memory](../../../../markdowns/papers/Pipeline%20Parallelism%20with%20Controllable%20Memory.pdf_by_PaddleOCR-VL-1.6.md)  
 > arXiv: [2405.15362](https://arxiv.org/abs/2405.15362)（NeurIPS 2024，Sea AI Lab / NUS）  
 > 开源：[zero-bubble-pipeline-parallelism](https://github.com/sail-sg/zero-bubble-pipeline-parallelism)（基于 Megatron-LM）
 
