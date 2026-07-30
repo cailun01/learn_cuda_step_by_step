@@ -530,9 +530,7 @@ As illustrated in figure 5, MoE Parallel Folding eliminates the EP ≤ DP limita
 
 - Traditional:  $ EP \leq DP = 8 $, so maximum EP is 8.
 
-- With Parallel Folding: MoE uses ETP=1, EP=64, EDP=1 (same PP=4). EP “folds” across the TP×CP×DP groups, enabling 8× higher expert parallelism while attention layers maintain their
-
-optimal TP=4, CP=2 configuration.
+- With Parallel Folding: MoE uses ETP=1, EP=64, EDP=1 (same PP=4). EP “folds” across the TP×CP×DP groups, enabling 8× higher expert parallelism while attention layers maintain their optimal TP=4, CP=2 configuration.
 
 2. Reduces minimum GPU requirements: Traditional configurations with CP=8, EP=8 require at least 64 GPUs. With Folding, CP and EP share the same GPU group, requiring only 8 GPUs.
 
@@ -1023,9 +1021,7 @@ The result is host-boundedness: GPU kernels separated by microseconds of host-si
 
 Kernel shapes are determined by model architecture and cannot be changed without modifying the model. Optimization must therefore target how computation is organized and scheduled. Five strategies work together to address compute inefficiency:
 
-1. Fuse related operations. Kernel fusion consolidates routing, permutation, and auxiliary loss computa-
-
-tions into fewer, larger kernels.
+1. Fuse related operations. Kernel fusion consolidates routing, permutation, and auxiliary loss computations into fewer, larger kernels.
 
 2. Accelerate with low precisions. Reduced-precision training in FP8/FP4 uses faster Tensor Core operations, increasing throughput for the same kernel shapes.
 
@@ -1824,7 +1820,12 @@ This approach enables VPP for models with arbitrary layer counts, achieves true 
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>PP rank</td><td style='text-align: center; word-wrap: break-word;'>VPP rank 0</td><td style='text-align: center; word-wrap: break-word;'>VPP rank 1</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>0</td><td style='text-align: center; word-wrap: break-word;'>embedding + 3 $ \times $ decoder</td><td style='text-align: center; word-wrap: break-word;'>2 $ \times $ decoder</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>1-13</td><td style='text-align: center; word-wrap: break-word;'>2 $ \times $ decoder</td><td style='text-align: center; word-wrap: break-word;'>2 $ \times $ decoder</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>14</td><td style='text-align: center; word-wrap: break-word;'>2 $ \times $ decoder</td><td style='text-align: center; word-wrap: break-word;'>MTP</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>15</td><td style='text-align: center; word-wrap: break-word;'>2 $ \times $ decoder</td><td style='text-align: center; word-wrap: break-word;'>loss</td></tr></table>
+| PP rank | VPP rank 0 | VPP rank 1 |
+| --- | --- | --- |
+| 0 | embedding + 3 $\times$ decoder | 2 $\times$ decoder |
+| 1-13 | 2 $\times$ decoder | 2 $\times$ decoder |
+| 14 | 2 $\times$ decoder | MTP |
+| 15 | 2 $\times$ decoder | loss |
 
 This flexible asymmetric approach (figure 41) delivers several key advantages: (1) it enables VPP for models with arbitrary layer counts and compositions, removing artificial constraints on model architecture design; (2) it achieves true computational load balancing by allowing fine-grained control over layer distribution, accounting for the vast differences in computational cost between layer types; and (3) it provides flexible placement strategies for specialized layers (MTP, encoder-decoder structures, etc.), enabling diverse model architectures to fully exploit the latency-hiding benefits of pipeline parallelism. Practitioners can design layouts that distribute computationally expensive layers across ranks to avoid memory pressure and minimize pipeline bubbles.
 
