@@ -174,13 +174,13 @@ The Communication Wall. EP requires all-to-all collectives to dispatch tokens to
 
 The Compute Efficiency Wall. MoE introduces computational inefficiencies absent in dense models:
 
-• Small GEMMs. Fine-grained experts produce many small matrix multiplications that underutilize GPU compute units [24]. In our measurements, GEMMs account for ~70% of execution time in Llama-3 405B (dense) but under 50% in DeepSeek-V3 (MoE). The remainder is consumed by operations that scale with tensor count rather than FLOP count.
+- Small GEMMs. Fine-grained experts produce many small matrix multiplications that underutilize GPU compute units [24]. In our measurements, GEMMs account for ~70% of execution time in Llama-3 405B (dense) but under 50% in DeepSeek-V3 (MoE). The remainder is consumed by operations that scale with tensor count rather than FLOP count.
 
-• Routing and permutation overhead. Token routing and permutation, absent in dense models, add  $ \sim $9% to layer execution time even after optimization.
+- Routing and permutation overhead. Token routing and permutation, absent in dense models, add  $ \sim $9% to layer execution time even after optimization.
 
-• Load imbalance. Dynamic routing assigns uneven token counts to experts, leaving some overloaded while others sit idle, wasting compute capacity [22].
+- Load imbalance. Dynamic routing assigns uneven token counts to experts, leaving some overloaded while others sit idle, wasting compute capacity [22].
 
-• Host overhead. MoE launches more kernels for the same amount of FLOPs because of sparsity and routing, and each launch carries fixed host-side cost, these add up and leave the GPU idle between kernels. Indropless MoE, dynamic tensor shapes further require costly host-device synchronization.
+- Host overhead. MoE launches more kernels for the same amount of FLOPs because of sparsity and routing, and each launch carries fixed host-side cost, these add up and leave the GPU idle between kernels. Indropless MoE, dynamic tensor shapes further require costly host-device synchronization.
 
 These three walls are tightly coupled: optimizing one often shifts pressure to another. Increasing batch size improves GEMM utilization but amplifies memory pressure and communication volume. CUDA Graphs eliminate host overhead but require static tensor shapes, conflicting with dropless routing. Grouping tokens across experts improves compute efficiency but complicates load balancing. Section 3 provides the detailed parallelism analysis underlying EP and Parallel Folding; Section 4 presents Megatron-Core's integrated approach to addressing all three walls while managing their interactions.
 
@@ -202,25 +202,25 @@ Production Features. Load balancing strategies, token dropping with capacity con
 
 The remainder of this report follows a progression from architecture to optimization to evaluation:
 
-• Section 2: Megatron-Core MoE Architecture. Introduces Megatron-Core MoE's design in two parts: the internal design of the MoE layer itself (router, token dispatcher, experts) and the four-stage forward pass (route, dispatch, compute, combine), followed by the external design covering integration with the transformer model, parallel process group organization, and optimizer handling for expert parameters.
+- Section 2: Megatron-Core MoE Architecture. Introduces Megatron-Core MoE's design in two parts: the internal design of the MoE layer itself (router, token dispatcher, experts) and the four-stage forward pass (route, dispatch, compute, combine), followed by the external design covering integration with the transformer model, parallel process group organization, and optimizer handling for expert parameters.
 
-• Section 3: Scaling MoE with Parallel Folding and Multi-Dimensional Parallelism. Examines how MoE's sparsity breaks the parallelism assumptions of dense training, why Expert Parallelism (EP) is needed alongside traditional strategies, and how the resulting dense-sparse mismatch between attention
+- Section 3: Scaling MoE with Parallel Folding and Multi-Dimensional Parallelism. Examines how MoE's sparsity breaks the parallelism assumptions of dense training, why Expert Parallelism (EP) is needed alongside traditional strategies, and how the resulting dense-sparse mismatch between attention
 
 and MoE layers is resolved by MoE Parallel Folding, which decouples their parallelism configurations for flexible, efficient mapping at trillion-parameter scale.
 
-• Section 4: Breaking the Memory, Communication, and Compute Efficiency Walls. Presents Megatron-Core MoE's solutions to the three fundamental barriers: the Memory Wall (activation management, recomputation strategies, offloading, distributed parameter storage), the Communication Wall (optimized dispatchers including DeepEP and HybridEP, communication-computation overlap), and the Compute Efficiency Wall (Grouped GEMM, kernel fusion, CUDA Graphs, sync-free execution for dropless MoE).
+- Section 4: Breaking the Memory, Communication, and Compute Efficiency Walls. Presents Megatron-Core MoE's solutions to the three fundamental barriers: the Memory Wall (activation management, recomputation strategies, offloading, distributed parameter storage), the Communication Wall (optimized dispatchers including DeepEP and HybridEP, communication-computation overlap), and the Compute Efficiency Wall (Grouped GEMM, kernel fusion, CUDA Graphs, sync-free execution for dropless MoE).
 
-• Section 5: Reduced-Precision Training in FP8/FP4 for MoE. Covers reduced-precision training as a cross-cutting optimization that simultaneously impacts all three walls by reducing activation memory, halving communication volume, and accelerating Tensor Core GEMMs, while presenting strategies for selective precision to maintain training stability.
+- Section 5: Reduced-Precision Training in FP8/FP4 for MoE. Covers reduced-precision training as a cross-cutting optimization that simultaneously impacts all three walls by reducing activation memory, halving communication volume, and accelerating Tensor Core GEMMs, while presenting strategies for selective precision to maintain training stability.
 
-• Section 6: Long-Context MoE Training. Examines how long-context scenarios (16K to 64K+ tokens) fundamentally shift the optimization landscape as attention computation dominates, and presents techniques for managing activation memory growth through Context Parallelism and Tensor Parallelism scaling.
+- Section 6: Long-Context MoE Training. Examines how long-context scenarios (16K to 64K+ tokens) fundamentally shift the optimization landscape as attention computation dominates, and presents techniques for managing activation memory growth through Context Parallelism and Tensor Parallelism scaling.
 
-• Section 7: Production Features. Describes operational features for production training: load balancing and token dropping for stable training, distributed checkpointing for parallelism-agnostic resharding, upcycling from dense checkpoints, and integration with multi-token prediction.
+- Section 7: Production Features. Describes operational features for production training: load balancing and token dropping for stable training, distributed checkpointing for parallelism-agnostic resharding, upcycling from dense checkpoints, and integration with multi-token prediction.
 
-• Section 8: Performance Evaluation. Validates the framework's effectiveness through empirical benchmarks on DeepSeek-V3 and Qwen3-235B across GB200 and H100 platforms, demonstrating the impact of the full optimization stack.
+- Section 8: Performance Evaluation. Validates the framework's effectiveness through empirical benchmarks on DeepSeek-V3 and Qwen3-235B across GB200 and H100 platforms, demonstrating the impact of the full optimization stack.
 
-• Section 9: Performance Best Practices with DeepSeek-V3 Case Study. Provides a systematic workflow for identifying optimal parallelism configurations, validated through a detailed DeepSeek-V3 case study that demonstrates how the optimizations work together to achieve state-of-the-art performance.
+- Section 9: Performance Best Practices with DeepSeek-V3 Case Study. Provides a systematic workflow for identifying optimal parallelism configurations, validated through a detailed DeepSeek-V3 case study that demonstrates how the optimizations work together to achieve state-of-the-art performance.
 
-• Section 10: Megatron-Core MoE in Reinforcement Learning. Addresses the emerging RL post-training paradigm, covering challenges unique to RL workloads (variable sequence lengths, memory offloading, online weight export), Megatron-Bridge integration with popular RL frameworks, and RL-specific optimizations including packed sequence support, dynamic context parallelism, and router replay.
+- Section 10: Megatron-Core MoE in Reinforcement Learning. Addresses the emerging RL post-training paradigm, covering challenges unique to RL workloads (variable sequence lengths, memory offloading, online weight export), Megatron-Bridge integration with popular RL frameworks, and RL-specific optimizations including packed sequence support, dynamic context parallelism, and router replay.
 
 ## 2. Megatron-Core MoE Architecture
 
@@ -272,19 +272,19 @@ combine_postprocess (backward).
 
 Communication Backends. Three dispatcher types are available:
 
-• AllGather (allgather): Each GPU gathers all tokens and filters for local experts. Simple but memory-intensive; suitable for small EP sizes.
+- AllGather (allgather): Each GPU gathers all tokens and filters for local experts. Simple but memory-intensive; suitable for small EP sizes.
 
-• All-To-All (all-to-all): Standard NCCL-based point-to-point communication [12]. Each GPU sends only the tokens needed by each destination. Scales well but incurs synchronization overhead.
+- All-To-All (all-to-all): Standard NCCL-based point-to-point communication [12]. Each GPU sends only the tokens needed by each destination. Scales well but incurs synchronization overhead.
 
-• Flex (flex): Unified design supporting DeepEP (only high-throughput kernels are integrated, hiding NVLink communication latency through overlap) [23] and HybridEP (high-bandwidth MoE communication kernels that deliver better performance on NVLink-rich topologies like NVL72).
+- Flex (flex): Unified design supporting DeepEP (only high-throughput kernels are integrated, hiding NVLink communication latency through overlap) [23] and HybridEP (high-bandwidth MoE communication kernels that deliver better performance on NVLink-rich topologies like NVL72).
 
 #### 2.1.4. Experts: Computation Module
 
 Each expert is a two-layer MLP with optional gating (for SwiGLU/GeGLU activations [30]). Grouped GEMM enables efficient batching of multiple expert computations [24, 14]. Two implementations are available:
 
-• TEGroupedMLP: Transformer Engine [31] optimized implementation supporting FP8 and FP4 quantization.
+- TEGroupedMLP: Transformer Engine [31] optimized implementation supporting FP8 and FP4 quantization.
 
-• SequentialMLP: Executes experts one at a time in a loop. Useful for debugging but significantly slower.
+- SequentialMLP: Executes experts one at a time in a loop. Useful for debugging but significantly slower.
 
 Shared Experts. Some architectures (DeepSeek-V2/V3 [17, 6], Qwen [32]) include a shared expert that processes all tokens regardless of routing. Shared expert computation can run in parallel with the dispatch-compute-combine pipeline, hiding its latency. See Section 7 for details.
 
@@ -350,13 +350,13 @@ Compute throughput is the efficiency reason. Beyond memory, a single GPU has lim
 
 Parallelism is not free. Every parallelism strategy introduces overhead:
 
-• Communication overhead: Data exchange between GPUs consumes time and bandwidth.
+- Communication overhead: Data exchange between GPUs consumes time and bandwidth.
 
-• Synchronization: Fast GPUs must wait for slow GPUs at synchronization points.
+- Synchronization: Fast GPUs must wait for slow GPUs at synchronization points.
 
-• Pipeline bubbles: Pipeline parallelism introduces idle time at pipeline boundaries.
+- Pipeline bubbles: Pipeline parallelism introduces idle time at pipeline boundaries.
 
-• Reduced compute intensity: Sharding reduces per-GPU matrix sizes, lowering GEMM efficiency.
+- Reduced compute intensity: Sharding reduces per-GPU matrix sizes, lowering GEMM efficiency.
 
 The result: Model FLOP Utilization (MFU) is heavily influenced by parallelism strategy, and effective parallelism design can minimize the gap between ideal and actual MFU.
 
@@ -435,11 +435,11 @@ Expert Parallelism (EP) distributes experts across GPUs [12]. With EP degree equ
 
 ##### EP's unique trade-off:
 
-• Communication: all-to-all collectives. Volume scales with token count, not expert count.
+- Communication: all-to-all collectives. Volume scales with token count, not expert count.
 
-• Compute: Each GPU runs fewer experts, but each expert processes its full hidden dimension.
+- Compute: Each GPU runs fewer experts, but each expert processes its full hidden dimension.
 
-• Memory: Higher EP = fewer experts per GPU = lower memory pressure.
+- Memory: Higher EP = fewer experts per GPU = lower memory pressure.
 
 EP provides two key benefits (figure 4). First, grouping tokens from different GPUs to a single expert increases computation intensity, improving GEMM efficiency. Second, all-to-all communication volume remains constant as expert count increases; only the number of GPUs changes.
 
@@ -488,9 +488,9 @@ The core idea is simple: do not force attention and MoE to share parallelism. Le
 
 Parallel Folding introduces separate parallelism groups for attention and MoE layers:
 
-• Attention layers form groups over TP × CP × DP × PP, optimized for sequence-level dense computation.
+- Attention layers form groups over TP × CP × DP × PP, optimized for sequence-level dense computation.
 
-• MoE layers form groups over  $ ETP \times EP \times EDP \times PP $, where ETP (Expert Tensor Parallelism) and EDP (Expert Data Parallelism) are MoE-specific dimensions.
+- MoE layers form groups over  $ ETP \times EP \times EDP \times PP $, where ETP (Expert Tensor Parallelism) and EDP (Expert Data Parallelism) are MoE-specific dimensions.
 
 The sole constraint: Pipeline Parallelism (PP) must remain consistent across both layouts to ensure correct gradient flow through the model.
 
@@ -510,11 +510,11 @@ With Parallel Folding as the foundation, Megatron-Core orchestrates five paralle
 
 Key configuration principles:
 
-• Attention layers: Optimize for large matrices (high TP) and long sequences (high CP).
+- Attention layers: Optimize for large matrices (high TP) and long sequences (high CP).
 
-• MoE layers: Optimize for many small experts (high EP, typically ETP=1).
+- MoE layers: Optimize for many small experts (high EP, typically ETP=1).
 
-• PP: Must remain consistent across both to ensure correct data flow.
+- PP: Must remain consistent across both to ensure correct data flow.
 
 Beyond the parallelism strategies described above (figure 6), Megatron-Core's Parallel Folding framework also integrates Distributed Optimizer and FSDP with EP support to further reduce memory footprint:
 
@@ -528,9 +528,9 @@ As illustrated in figure 5, MoE Parallel Folding eliminates the EP ≤ DP limita
 
 1. Breaks the EP ≤ DP constraint: EP can now exceed DP by folding across TP×CP groups. Consider attention configured with TP=4, CP=2, DP=8, PP=4 (total 256 GPUs):
 
-• Traditional:  $ EP \leq DP = 8 $, so maximum EP is 8.
+- Traditional:  $ EP \leq DP = 8 $, so maximum EP is 8.
 
-• With Parallel Folding: MoE uses ETP=1, EP=64, EDP=1 (same PP=4). EP “folds” across the TP×CP×DP groups, enabling 8× higher expert parallelism while attention layers maintain their
+- With Parallel Folding: MoE uses ETP=1, EP=64, EDP=1 (same PP=4). EP “folds” across the TP×CP×DP groups, enabling 8× higher expert parallelism while attention layers maintain their
 
 optimal TP=4, CP=2 configuration.
 
@@ -564,11 +564,11 @@ The Walls Interact. These challenges are not independent; they form a tightly co
 
 Megatron-Core addresses these challenges through integrated system design. The remainder of this section presents solutions organized by the wall they primarily address:
 
-• Section 4.1: Breaking the Memory Wall. How do we fit training within GPU memory constraints? This section covers activation management, recomputation strategies, offloading, and distributed parameter storage.
+- Section 4.1: Breaking the Memory Wall. How do we fit training within GPU memory constraints? This section covers activation management, recomputation strategies, offloading, and distributed parameter storage.
 
-• Section 4.2: Breaking the Communication Wall. How do we minimize time lost to inter-device communication? This section covers optimized dispatchers, communication-computation overlap, and pipeline integration.
+- Section 4.2: Breaking the Communication Wall. How do we minimize time lost to inter-device communication? This section covers optimized dispatchers, communication-computation overlap, and pipeline integration.
 
-• Section 4.3: Breaking the Compute Efficiency Wall. How do we keep GPUs saturated with work? This section covers kernel fusion, CUDA Graphs, and sync-free execution for dropless MoE.
+- Section 4.3: Breaking the Compute Efficiency Wall. How do we keep GPUs saturated with work? This section covers kernel fusion, CUDA Graphs, and sync-free execution for dropless MoE.
 
 Reduced-precision training in FP8/FP4, which provides benefits across all three walls simultaneously, is covered separately in Section 5. Long-context MoE training, which changes the optimization balance when attention dominates computation, is addressed in Section 6.
 
@@ -708,13 +708,13 @@ PP and VPP Handling. For PP/VPP scenarios, a ChunkOffloadHandler manages the off
 
 - Module-level granularity: Users specify which modules to offload via --offload-modules, enabling mixed strategies. Lightweight modules (LayerNorm, activations) use recomputation while expensive ones (attention, experts) use offloading.
 
-• Asynchronous transfers: Dedicated D2H/H2D CUDA streams run transfers in parallel with computation; CUDA events coordinate synchronization only when necessary.
+- Asynchronous transfers: Dedicated D2H/H2D CUDA streams run transfers in parallel with computation; CUDA events coordinate synchronization only when necessary.
 
-• Recomputation integration: Combines with fine-grained recomputation (section 4.1.4). For moe_act, both strategies apply: recompute the activation while offloading its input, releasing the entire fc1→act chain.
+- Recomputation integration: Combines with fine-grained recomputation (section 4.1.4). For moe_act, both strategies apply: recompute the activation while offloading its input, releasing the entire fc1→act chain.
 
-• CUDA Graphs compatibility: Uses external events rather than stream synchronization, allowing offloading modules to be hidden by computations outside the CUDA graph.
+- CUDA Graphs compatibility: Uses external events rather than stream synchronization, allowing offloading modules to be hidden by computations outside the CUDA graph.
 
-• Full-scenario compatibility: Supports PP=1/PP>1/VPP>1, all precisions (BF16/FP8/MXFP8/NVFP4), 1F1B with all-to-all overlap, and MoE/MLA architectures.
+- Full-scenario compatibility: Supports PP=1/PP>1/VPP>1, all precisions (BF16/FP8/MXFP8/NVFP4), 1F1B with all-to-all overlap, and MoE/MLA architectures.
 
 Peak Memory Advantage over Full Recomputation. Full recomputation stores each layer's input on GPU while releasing intermediate activations; backward recomputes intermediates from these stored inputs. For an L-layer model, GPU peak memory is  $ L \times $ layer_input + 1  $ \times $ layer_intermediate. In contrast, offloading moves layer inputs to CPU; during backward, each input is reloaded just before use and released immediately after. This reduces GPU peak memory up to  $ 1 \times $ layer_input + 1  $ \times $ layer_intermediate, independent of model depth. For deep models (e.g., 60+ layers), this represents a fundamental memory advantage that full recomputation cannot achieve.
 
@@ -761,11 +761,11 @@ Fully Sharded Data Parallelism (FSDP) [53, 33] shards model parameters, gradient
 
 Why FSDP for MoE? Megatron-FSDP composes seamlessly with multiple parallel strategies, including Expert Parallelism (EP), Tensor Parallelism (TP), and Context Parallelism (CP). For large-scale MoE models, combining FSDP with EP turns the general advantages of FSDP into concrete benefits for expert-heavy workloads.
 
-• Reduced Memory and Communication: EP assigns each GPU a subset of experts, and FSDP shards those local experts across the expert data-parallel (EDP) group rather than the full DP group. Per-GPU memory and collective volume both scale with EDP size instead of total DP size, so MoE models can support more experts or larger batches under the same hardware budget.
+- Reduced Memory and Communication: EP assigns each GPU a subset of experts, and FSDP shards those local experts across the expert data-parallel (EDP) group rather than the full DP group. Per-GPU memory and collective volume both scale with EDP size instead of total DP size, so MoE models can support more experts or larger batches under the same hardware budget.
 
 - PP-free Flexibility: FSDP+EP avoids several engineering pain points of pipeline parallelism, including uneven PP/VPP stage balancing, placement of output and MTP layers in DeepSeek-style models, and partitioning vision encoders in multimodal settings. Configuration reduces to choosing EP size and FSDP sharding degree, without complex pipeline-stage design.
 
-• Broad Model Compatibility: Megatron-FSDP supports two model implementation paths: models built with Megatron-Core's own modules and PyTorch-native models composed from standard torch.nn modules. Both paths receive the same FSDP+EP sharding, communication optimizations, and checkpointing support. For interoperability with the HuggingFace ecosystem, Megatron-Bridge handles online weight conversion between HuggingFace models and Megatron FSDP, so users can load a pretrained HuggingFace checkpoint, train with FSDP+EP, and export weights back without manual format conversion.
+- Broad Model Compatibility: Megatron-FSDP supports two model implementation paths: models built with Megatron-Core's own modules and PyTorch-native models composed from standard torch.nn modules. Both paths receive the same FSDP+EP sharding, communication optimizations, and checkpointing support. For interoperability with the HuggingFace ecosystem, Megatron-Bridge handles online weight conversion between HuggingFace models and Megatron FSDP, so users can load a pretrained HuggingFace checkpoint, train with FSDP+EP, and export weights back without manual format conversion.
 
 FSDP+EP: Dual DeviceMesh Design The core design challenge is that dense and expert layers need different sharding scopes. Dense modules (attention, normalization) benefit from FSDP sharding over the full DP group. EP partitions expert modules first, so each GPU holds only its assigned experts. FSDP should therefore shard within each expert's data-parallel (EDP) group, not globally.
 
@@ -827,11 +827,11 @@ Communication overhead directly reduces GPU utilization: every microsecond spent
 
 Expert Parallelism (EP) distributes experts across devices to scale MoE models beyond single-device capacity, but this distribution introduces a unique communication pattern. Unlike AllReduce, whose volume is independent of parallelism degree, all-to-all volume is proportional to token count and hidden dimension, and larger EP pushes this communication cross-node where bandwidth is limited. For fine-grained MoE architectures like DeepSeek-V3 and Kimi-K2, three factors compound this challenge:
 
-• High frequency: More experts mean more dispatch/combine operations per layer (DeepSeek-V3 has 58 MoE layers, each requiring two all-to-all operations).
+- High frequency: More experts mean more dispatch/combine operations per layer (DeepSeek-V3 has 58 MoE layers, each requiring two all-to-all operations).
 
 - Cross-node bottleneck: With large EP sizes spanning multiple nodes, inter-node all-to-all latency dominates due to lower bandwidth.
 
-• Low arithmetic intensity: Small experts complete computation quickly, leaving less time to overlap with communication.
+- Low arithmetic intensity: Small experts complete computation quickly, leaving less time to overlap with communication.
 
 #### 4.2.1. Communication Anatomy: The Expert Parallel Pattern
 
@@ -900,7 +900,7 @@ To enable all-to-all overlap in 1F1B, we merge adjacent micro-batch forward and 
 
 1. Merged FWD-FWD / BWD-BWD: This strategy merges passes of the same type from two micro-batches (figure 16). In FWD-FWD, forward passes for micro-batches 0 and 1 run in parallel and overlap all-to-all with computation. BWD-BWD applies the same principle to backward passes. This approach has clear trade-offs:
 
-• Memory Overhead: 2x peak activation memory.
+- Memory Overhead: 2x peak activation memory.
 
 - all-to-all Overlap: Less opportunity to hide all-to-all because forward computation is roughly half of backward computation.
 
@@ -914,9 +914,9 @@ To enable all-to-all overlap in 1F1B, we merge adjacent micro-batch forward and 
 
 with BWD of micro-batch 0). Compared with FWD-FWD, it offers:
 
-• Memory Overhead: No additional memory overhead (activations from the forward pass are reused for the backward pass).
+- Memory Overhead: No additional memory overhead (activations from the forward pass are reused for the backward pass).
 
-• Compatibility: Matches DualPipe’s design but avoids complex scheduling.
+- Compatibility: Matches DualPipe’s design but avoids complex scheduling.
 
 - Limitation: The first FWD and last BWD remain on the end-to-end critical path, so their all-to-all cannot be hidden.
 
@@ -930,17 +930,17 @@ To maximize all-to-all hiding in merged FWD-BWD, we use two key optimizations:
 
 1. Stream Separation: We split workloads into two CUDA streams:
 
-• Compute Stream: Runs forward/backward computations (e.g., attention, expert MLP).
+- Compute Stream: Runs forward/backward computations (e.g., attention, expert MLP).
 
-• Comm Stream: Runs all-to-all communication (e.g., token dispatch/combine for EP).
+- Comm Stream: Runs all-to-all communication (e.g., token dispatch/combine for EP).
 
 By alternating tasks across streams, all-to-all runs in parallel with computation—minimizing idle cycles.
 
 2. W/D Split (Weight-Gradient / Data-Gradient Split) [6]: A key dependency blocks overlap: backward dispatch (B/dispatch) requires outputs from backward MLP (B/mlp). To break this dependency, we split backward MLP into:
 
-• W/mlp: Weight gradient calculation (independent of B/dispatch).
+- W/mlp: Weight gradient calculation (independent of B/dispatch).
 
-• D/mlp: Data gradient calculation (feeds into B/dispatch).
+- D/mlp: Data gradient calculation (feeds into B/dispatch).
 
 This split reduces compute-stream idle time: W/mlp can overlap with F/mlp to hide B/dispatch when F/mlp alone is too short.
 
@@ -950,11 +950,11 @@ To scale overlap to large models, merged FWD-BWD can be combined with Interleave
 
 A latency comparison between merged FWD-BWD (1F1B) and DualPipeV (a refined DualPipe variant) shows:
 
-• 1F1B is faster with large VPP sizes (more virtual stages enable more overlapping opportunities).
+- 1F1B is faster with large VPP sizes (more virtual stages enable more overlapping opportunities).
 
-• The latency gap shrinks at large PP sizes and micro-batch counts (both strategies reach near-optimal overlap).
+- The latency gap shrinks at large PP sizes and micro-batch counts (both strategies reach near-optimal overlap).
 
-• For hybrid models (e.g., DeepSeek-V3 with mixed dense/MoE layers), workload balance across PP stages is critical. Megatron-Core's Flexible Asymmetric VPP supports custom per-stage layer placement to maximize overlap.
+- For hybrid models (e.g., DeepSeek-V3 with mixed dense/MoE layers), workload balance across PP stages is critical. Megatron-Core's Flexible Asymmetric VPP supports custom per-stage layer placement to maximize overlap.
 
 <div style="text-align: center;"><div style="text-align: center;">BASELINE (No Overlap): Sequential Blocking Execution</div> </div>
 
@@ -979,11 +979,11 @@ Total A2A Communication: 30-40% of Iteration Time
 
 Several factors limit the achievable speedup from all-to-all overlap:
 
-• Proportion of overlapped batches: More micro-batches increase the proportion of overlapped batches.
+- Proportion of overlapped batches: More micro-batches increase the proportion of overlapped batches.
 
 - all-to-all Proportion: EP overlap gains are larger when all-to-all dominates, especially for cross-node EP and fine-grained MoE models with low compute-to-communication ratios.
 
-• SM Carve-out Overhead: Reserving SMs for all-to-all can reduce GEMM efficiency. In our DeepSeek-V3 benchmark, DeepEP uses 20 SMs per GPU and introduces roughly 20% GEMM-efficiency overhead.
+- SM Carve-out Overhead: Reserving SMs for all-to-all can reduce GEMM efficiency. In our DeepSeek-V3 benchmark, DeepEP uses 20 SMs per GPU and introduces roughly 20% GEMM-efficiency overhead.
 
 On fine-grained MoE models such as DeepSeek-V3, combining all-to-all overlap with optimized dispatchers (Section 4.2.2) achieves a 93% overlap ratio for expert communication latency, reducing expert communication share from 30–40% of iteration time to under 5%.
 
@@ -1013,9 +1013,9 @@ Kernel Efficiency. Fine-grained MoE architectures produce workloads that underut
 
 Host Overhead. Numerous small operations create kernel launch overhead, and the CPU cannot dispatch work fast enough to keep the GPU saturated. Three factors make this worse:
 
-• Fine-grained experts: Many individual GEMMs rather than few large ones, each requiring a separate kernel launch.
+- Fine-grained experts: Many individual GEMMs rather than few large ones, each requiring a separate kernel launch.
 
-• Reduced-precision training: Additional quantization kernels add to the launch overhead.
+- Reduced-precision training: Additional quantization kernels add to the launch overhead.
 
 - Dropless routing: Dynamic token counts require host-device synchronization to determine tensor shapes, placing the CPU on the critical path.
 
@@ -1091,7 +1091,7 @@ The challenge is that the router contains components difficult to fuse, such as 
 <div style="text-align: center;"><div style="text-align: center;">Figure 21: The workflow of the router fusion.</div> </div>
 
 
-• Computation of MoE auxiliary loss: Building on step 2, the auxiliary loss computation is fused into a single kernel.
+- Computation of MoE auxiliary loss: Building on step 2, the auxiliary loss computation is fused into a single kernel.
 
 After enabling router fusion, the workflow within the router module is shown in figure 21. Future work may incorporate communication into the fusion scope.
 
@@ -1297,11 +1297,11 @@ The compute efficiency optimizations address both sources of inefficiency. For k
 
 This section addressed the three fundamental barriers to efficient MoE training, each a hard constraint that, unaddressed, prevents practical training at scale.
 
-• Memory Wall: Memory is the first constraint. If parameters, optimizer states, and activations exceed the GPU capacity, training cannot proceed. Memory-Efficient Permutation, FP8/FP4 activations, fine-grained recomputation, offloading, precision-aware optimizers, and FSDP together transform the 199.5 GB per-GPU requirement of DeepSeek-V3 into a feasible training configuration.
+- Memory Wall: Memory is the first constraint. If parameters, optimizer states, and activations exceed the GPU capacity, training cannot proceed. Memory-Efficient Permutation, FP8/FP4 activations, fine-grained recomputation, offloading, precision-aware optimizers, and FSDP together transform the 199.5 GB per-GPU requirement of DeepSeek-V3 into a feasible training configuration.
 
-• Communication Wall: Communication overhead directly reduces GPU utilization. Optimized dispatchers (DeepEP, HybridEP) maximize bandwidth and FWD-BWD overlap hides latency behind computation. Together, these reduce all-to-all overhead from up to 60% of the training time to less than 10% in DeepSeek-V3 training.
+- Communication Wall: Communication overhead directly reduces GPU utilization. Optimized dispatchers (DeepEP, HybridEP) maximize bandwidth and FWD-BWD overlap hides latency behind computation. Together, these reduce all-to-all overhead from up to 60% of the training time to less than 10% in DeepSeek-V3 training.
 
-• Compute Efficiency Wall: Compute inefficiency stems from two sources: small kernels that underutilize GPU resources, and host overhead that leaves GPUs idle. Grouped GEMM and kernel fusion improve kernel efficiency; CUDA Graphs and Sync-Free MoE eliminate host overhead. These transform computation inefficiency from the dominant bottleneck into a manageable constraint.
+- Compute Efficiency Wall: Compute inefficiency stems from two sources: small kernels that underutilize GPU resources, and host overhead that leaves GPUs idle. Grouped GEMM and kernel fusion improve kernel efficiency; CUDA Graphs and Sync-Free MoE eliminate host overhead. These transform computation inefficiency from the dominant bottleneck into a manageable constraint.
 
 These optimizations are not independent. They form a coherent system where solutions to one wall enable or enhance solutions to others. Reduced-precision training shows this clearly: it reduces memory (activations) and improves compute efficiency (faster Tensor Core operations), while requiring careful integration to avoid introducing new bottlenecks (quantization kernel overhead).
 
@@ -1364,9 +1364,9 @@ Optimizer State Memory (detailed in Section 4.1.6). Adam optimizer states (first
 
 Parameter AllGather in FP8/FP4. When using FP8/FP4 primary weights with distributed optimizer, parameter AllGather communication is reduced by 50% (1 byte vs 2 bytes per parameter). Note that
 
-• For NVFP4, we need to gather both row-wise and column-wise FP4 weights, so the reduced traffic of parameter AllGather is also 50%.
+- For NVFP4, we need to gather both row-wise and column-wise FP4 weights, so the reduced traffic of parameter AllGather is also 50%.
 
-• For MXFP8, even with FP8 primary weights, we first copy the FP32 master weights into a temporary BF16 buffer and communicate in BF16 precision. This is because MXFP8 requires different quantization directions for forward and backward passes. Communicating MXFP8 weights would require both row-wise and column-wise quantized versions, effectively communicating two bytes per parameter and eliminating any advantage over communicating BF16. Hence, for MXFP8, we communicate parameters in BF16 precision.
+- For MXFP8, even with FP8 primary weights, we first copy the FP32 master weights into a temporary BF16 buffer and communicate in BF16 precision. This is because MXFP8 requires different quantization directions for forward and backward passes. Communicating MXFP8 weights would require both row-wise and column-wise quantized versions, effectively communicating two bytes per parameter and eliminating any advantage over communicating BF16. Hence, for MXFP8, we communicate parameters in BF16 precision.
 
 #### 5.2.3. Breaking the Compute Efficiency Wall with Reduced-Precision Training
 
@@ -1374,13 +1374,13 @@ Faster GEMMs. FP8 (Ada/Hopper and later) and FP4 (Blackwell and later) Tensor Co
 
 The Trade-off: Quantization Overhead. Reduced-precision training introduces additional quantization kernels that increase CPU overhead, which is particularly problematic for fine-grained MoE where many small operations already stress the CPU. This overhead is managed through:
 
-• Kernel fusion that fuses quantization with other operations, such as normalization and activation functions.
+- Kernel fusion that fuses quantization with other operations, such as normalization and activation functions.
 
-• Fuse padding/unpadding with the permutation kernel or routing map to avoid explicit padding/unpadding.
+- Fuse padding/unpadding with the permutation kernel or routing map to avoid explicit padding/unpadding.
 
-• Grouped quantization that fuses the quantization of multiple input tensors into one single kernel.
+- Grouped quantization that fuses the quantization of multiple input tensors into one single kernel.
 
-• CUDA Graphs that captures quantization kernels to eliminate launch overhead. See Section 4.3.6 for more details.
+- CUDA Graphs that captures quantization kernels to eliminate launch overhead. See Section 4.3.6 for more details.
 
 ### 5.3. Reduced-Precision Training Recipes: Per-Tensor FP8, Blockwise FP8, MXFP8, and NVFP4
 
@@ -1400,17 +1400,17 @@ Having established the impact of reduced-precision training on all three walls, 
 
 A reduced-precision training recipe consists of:
 
-• Data format. There are two types of FP8 format: E4M3 and E5M2 [71, 74]. Usually there are two combinations used in training:
+- Data format. There are two types of FP8 format: E4M3 and E5M2 [71, 74]. Usually there are two combinations used in training:
 
 o E4M3: Inputs, weights, and gradients are all quantized in the E4M3 format.
 
 ○ Hybrid: Inputs and weights are quantized in E4M3, while gradients are quantized in E5M2. While for FP4, E2M1 is the only supported format.
 
-• Scaling granularity. Choices include per-tensor and per-block (also called group or tile). For per-block scaling, the block size also varies between recipes.
+- Scaling granularity. Choices include per-tensor and per-block (also called group or tile). For per-block scaling, the block size also varies between recipes.
 
-• Which parts are quantized. Usually all linear layers are quantized, while keeping embedding, output layer (LM head), and optimizers in their original high precision. Part of the communication can be in FP8/FP4 (e.g., TP AllGather, DP AllGather, EP all-to-all). Current reduced-precision training recipes usually keep SDPA in BF16.
+- Which parts are quantized. Usually all linear layers are quantized, while keeping embedding, output layer (LM head), and optimizers in their original high precision. Part of the communication can be in FP8/FP4 (e.g., TP AllGather, DP AllGather, EP all-to-all). Current reduced-precision training recipes usually keep SDPA in BF16.
 
-• Additional mechanisms, such as stochastic rounding, Random Hadamard Transforms (RHT), etc. These mechanisms are recipe-specific and require careful verification.
+- Additional mechanisms, such as stochastic rounding, Random Hadamard Transforms (RHT), etc. These mechanisms are recipe-specific and require careful verification.
 
 Megatron-Core provides three FP8 recipes, each validated at scale (figure 30). The evolution from per-tensor to blockwise to MXFP8 reflects both hardware advances and lessons learned from large-scale deployments. Per-Tensor Scaling uses a single scale factor per tensor, simple but limited precision, suitable for experimentation. Blockwise FP8 (128×128 blocks) provides finer granularity with proven stability at scale, recommended for Hopper. MXFP8 (1×32 granularity) offers native Blackwell Tensor Core support with hardware-accelerated scaling, recommended for Blackwell. Besides, Megatron-Core also provides an NVFP4 recipe [75] on Blackwell.
 
@@ -1420,9 +1420,9 @@ The per-tensor FP8 recipe, supported on Hopper and Blackwell, usually adopts the
 
 There are two variants of per-tensor scaling:
 
-• Delayed scaling: Use the amax from a history window. This breaks the data dependency between the calculation of amax and scaling, offering the best performance at the risk of losing precision due to the estimated amax.
+- Delayed scaling: Use the amax from a history window. This breaks the data dependency between the calculation of amax and scaling, offering the best performance at the risk of losing precision due to the estimated amax.
 
-• Current (live) scaling: Calculate the amax in a just-in-time manner, providing better precision.
+- Current (live) scaling: Calculate the amax in a just-in-time manner, providing better precision.
 
 We do not recommend delayed scaling due to precision issues; current scaling provides better precision and model convergence. Figures 31a and 31b illustrate the computation of a linear layer with per-tensor current scaling on the Hopper and Blackwell platforms, respectively. Since only TN layout FP8 GEMM is supported on Hopper, we must store the transposed FP8 activations for backward calculation. In Transformer Engine, the quantization kernels fuse the cast and transpose into a single kernel to reduce global memory access. On the Blackwell platform, FP8 GEMMs in all layouts are supported, so we do not need the transposed version, further reducing the memory footprint.
 
@@ -1487,11 +1487,11 @@ NVFP4 uses FP4 elements in E2M1 format, so values are quantized with scaling bec
 
 Building on this format design, we also found that stable NVFP4 training depends on several algorithmic choices around quantization. In particular, we add three practical techniques:
 
-• Random Hadamard Transforms (RHT): Applied to weight gradient computation to reduce the impact of outliers.
+- Random Hadamard Transforms (RHT): Applied to weight gradient computation to reduce the impact of outliers.
 
 - 2D scaling: Specifically, 16x16 weight block scaling (with the FP32 tensor scale retained) is used to keep weight quantization more consistent between forward and backward passes and reduce forward/backward quantization mismatch.
 
-• Stochastic rounding: Used on gradients to reduce rounding bias during FP4 conversion, as deterministic rounding introduces bias that hurts convergence.
+- Stochastic rounding: Used on gradients to reduce rounding bias during FP4 conversion, as deterministic rounding introduces bias that hurts convergence.
 
 These additions are a key part of the training recipe used in the paper and are important for convergence at larger scales.
 
@@ -1531,9 +1531,9 @@ More specifically, the quantization of FP32 shards for delayed scaling and curre
 
 - Step 1: Get local abs-max from master weights. If a weight has no sharded part on the current rank, set its corresponding abs-max to 0.
 
-• Step 2: Get global abs-max through AllReduce.
+- Step 2: Get global abs-max through AllReduce.
 
-<div style="text-align: center;"><div style="text-align: center;">• Step 3: Use global abs-max and master weights to do partial cast.</div> </div>
+<div style="text-align: center;"><div style="text-align: center;">- Step 3: Use global abs-max and master weights to do partial cast.</div> </div>
 
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-15//6b490aa7-1c79-45e5-a9f1-3fb698ce240f/markdown_3/imgs/img_in_image_box_139_241_1044_866.jpg?authorization=bce-auth-v1%2FALTAKzReLNvew3ySINYJ0fuAMN%2F2026-04-12T10%3A20%3A46Z%2F-1%2F%2Fa0bfa3c030f9cfe54d358eee2d26bf7d5329e1d2881bbbce6ef41f680e053e06" alt="Image" width="75%" /></div>
@@ -1558,9 +1558,9 @@ dynamically and often does not satisfy the alignment requirement. As a result, z
 
 Our baseline solution is the fused padding and unpadding kernels for multiple input tensors for different experts. However, explicit padding and unpadding kernels introduce non-negligible overheads. We propose two solutions:
 
-• Routing map padding, which pads the routing map instead of the received tokens. This ensures the number of tokens per expert is aligned to the requirement at the cost of sending only a small number of extra tokens, avoiding expensive per-tensor padding operations.
+- Routing map padding, which pads the routing map instead of the received tokens. This ensures the number of tokens per expert is aligned to the requirement at the cost of sending only a small number of extra tokens, avoiding expensive per-tensor padding operations.
 
-• Fusing padding into permutation avoids one-pass of global memory read and write and should provide the best performance. It is the default choice when available.
+- Fusing padding into permutation avoids one-pass of global memory read and write and should provide the best performance. It is the default choice when available.
 
 #### 5.4.2. Grouped Quantization and Grouped GEMM
 
@@ -1619,9 +1619,9 @@ The preceding sections addressed the three walls (memory, communication, and com
 
 In Section 4, we established that MoE training faces three fundamental walls: memory, communication, and compute efficiency. The optimizations presented there (activation management, dispatcher optimization, Grouped GEMM, and CUDA Graphs) target scenarios where MoE layers dominate the computational profile. Long-context training fundamentally alters this assumption. The key insight is the differing computational complexity between MoE and attention layers, as shown in figure 34:
 
-• MLP Components: Computational cost scales linearly with sequence length, exhibiting  $ O(s) $ complexity.
+- MLP Components: Computational cost scales linearly with sequence length, exhibiting  $ O(s) $ complexity.
 
-• Attention Components: Scaled dot-product attention (SDPA) dominates the computational cost, scaling quadratically with sequence length, exhibiting  $ O(s^{2}) $ complexity. This quadratic scaling has motivated extensive research into efficient attention mechanisms [82, 83].
+- Attention Components: Scaled dot-product attention (SDPA) dominates the computational cost, scaling quadratically with sequence length, exhibiting  $ O(s^{2}) $ complexity. This quadratic scaling has motivated extensive research into efficient attention mechanisms [82, 83].
 
 For example, at 64K tokens, SDPA consumes 69% of FLOPs, compared to only 10–15% in short-sequence scenarios. Attention becomes dominant in computation. Fortunately, SDPA is highly optimized in most GPU-accelerated libraries such as FlashAttention [84, 85, 86] and cuDNN (Table 9), so SDPA does not become a performance bottleneck. The optimization focus therefore shifts to memory and communication: as long as we address these two challenges without introducing excessive overhead, training performance is preserved.
 
@@ -1678,11 +1678,11 @@ The core mechanism relies on cumulative sequence length tracking, which marks th
 
 The implementation in Megatron-LM supports packed sequences across multiple training scenarios:
 
-• Reinforcement Learning: Bin-packing algorithms group variable-length trajectories into fixed-size bins, maximizing GPU utilization.
+- Reinforcement Learning: Bin-packing algorithms group variable-length trajectories into fixed-size bins, maximizing GPU utilization.
 
-• Multimodal Training: Vision-language models with variable image token counts use packed sequences to handle heterogeneous sequence lengths from different numbers of visual patches combined with text tokens.
+- Multimodal Training: Vision-language models with variable image token counts use packed sequences to handle heterogeneous sequence lengths from different numbers of visual patches combined with text tokens.
 
-• Context Parallelism Integration: When Context Parallelism is enabled with padding requirements, the system automatically switches to THD format and provides both padded and unpadded cumulative lengths to handle communication alignment while preserving computational efficiency.
+- Context Parallelism Integration: When Context Parallelism is enabled with padding requirements, the system automatically switches to THD format and provides both padded and unpadded cumulative lengths to handle communication alignment while preserving computational efficiency.
 
 The benefits of packed sequence support are particularly pronounced in long-context scenarios. For RL training with thinking models, where sequence lengths can vary from hundreds to tens of thousands of tokens, packed sequences can reduce memory usage by 40–60% and improve training throughput by 1.5–2× compared to traditional padding-based approaches. This efficiency gain becomes increasingly critical as context lengths extend beyond 32K tokens, where padding waste would otherwise dominate memory consumption and significantly reduce effective batch sizes.
 
@@ -1749,11 +1749,11 @@ highly imbalanced sequence length distributions, such as multi-modal training. $
 
 Long-context MoE training represents a distinct optimization regime where the fundamental assumptions of Section 4 must be revisited. While the Three Walls (memory, communication, and compute efficiency) remain the fundamental barriers, their relative importance shifts substantially as sequence length increases:
 
-• Computational Shift: Attention’s  $ O(s^{2}) $ complexity displaces MoE layers as the dominant computational bottleneck, consuming > 69% of FLOPs at > 64K tokens. The MoE-focused optimizations of Section 4.3 remain valuable but no longer address the primary bottleneck.
+- Computational Shift: Attention’s  $ O(s^{2}) $ complexity displaces MoE layers as the dominant computational bottleneck, consuming > 69% of FLOPs at > 64K tokens. The MoE-focused optimizations of Section 4.3 remain valuable but no longer address the primary bottleneck.
 
-• Memory Wall Intensified: Activation memory scales with sequence length, requiring the parallelism strategies from Section 3 (specifically CP and TP) combined with the memory techniques from Section 4.1 (recomputation, offloading) to maintain feasible memory footprints.
+- Memory Wall Intensified: Activation memory scales with sequence length, requiring the parallelism strategies from Section 3 (specifically CP and TP) combined with the memory techniques from Section 4.1 (recomputation, offloading) to maintain feasible memory footprints.
 
-• Communication Trade-offs: The choice between CP and TP involves nuanced trade-offs between communication overhead, memory savings, and SDPA computational efficiency, a balance distinct from the MoE-centric all-to-all optimization focus of Section 4.2.
+- Communication Trade-offs: The choice between CP and TP involves nuanced trade-offs between communication overhead, memory savings, and SDPA computational efficiency, a balance distinct from the MoE-centric all-to-all optimization focus of Section 4.2.
 
 By combining context parallelism, tensor parallelism, selective recomputation, and optimizer offloading, Megatron-Core enables efficient training across diverse sequence lengths. Our experiments on 256 Hopper GPUs at 256K sequence length demonstrate this: DeepSeek-V3 achieves 88% of its short-context MFU using TP, optimizer CPU offloading, and selective recomputation, while Qwen3-235B-A22B reaches 129% of its short-context MFU with TP, CP, and selective recomputation (the latter exceeding 100% because SDPA kernels are highly efficient when dominating the computation at longer sequences). The packed sequence and Dynamic-CP features further extend these capabilities to variable-length workloads in RL and SFT training.
 
@@ -1874,15 +1874,15 @@ Benchmark Models. We evaluate Megatron-Core MoE on two state-of-the-art fine-gra
 
 Hardware and Software Stack. Benchmarks are conducted on NVIDIA GB200 and H100 GPUs to assess performance across hardware generations. We use the dev branch of Megatron-LM $ ^6 $ with the latest TransformerEngine $ ^7 $. The full optimization stack described in Section 4 is enabled, including but not limited to:
 
-• FP8 training: MXFP8 on GB200/GB300 (Blackwell) with native Tensor Core support and blockwise FP8 on H100 (Hopper)
+- FP8 training: MXFP8 on GB200/GB300 (Blackwell) with native Tensor Core support and blockwise FP8 on H100 (Hopper)
 
-• Memory optimizations: Selective recomputation and activation & optimizer state offloading to reduce peak memory footprint
+- Memory optimizations: Selective recomputation and activation & optimizer state offloading to reduce peak memory footprint
 
-• Optimized token dispatchers: HybridEP $ ^{8} $ on GB200/GB300 NVL systems exploiting Multi-Node NVLink, and DeepEP $ ^{9} $ on H100 systems
+- Optimized token dispatchers: HybridEP $ ^{8} $ on GB200/GB300 NVL systems exploiting Multi-Node NVLink, and DeepEP $ ^{9} $ on H100 systems
 
-• Communication overlap: 1F1B all-to-all overlap with expert computation
+- Communication overlap: 1F1B all-to-all overlap with expert computation
 
-• Kernel optimizations: Grouped GEMM, router fusion, permutation fusion, and CUDA Graphs
+- Kernel optimizations: Grouped GEMM, router fusion, permutation fusion, and CUDA Graphs
 
 Metrics. We report per-GPU throughput in TFLOPS and tokens processed per second per GPU. These metrics provide two views of computational efficiency and practical training throughput.
 
@@ -1950,51 +1950,51 @@ Once memory-feasible configurations are identified, select the strategy that min
 
 Guideline 1: Minimize Model Parallelism, Maximize Data Parallelism
 
-• Goal: Keep TP/EP/PP/CP as small as possible while avoiding OOM.
+- Goal: Keep TP/EP/PP/CP as small as possible while avoiding OOM.
 
-• Why: Model parallelism introduces communication overhead that hurts performance.
+- Why: Model parallelism introduces communication overhead that hurts performance.
 
-• How: Use distributed optimizer (--use-distributed-optimizer) to shard optimizer states across DP ranks, freeing memory for larger DP size.
+- How: Use distributed optimizer (--use-distributed-optimizer) to shard optimizer states across DP ranks, freeing memory for larger DP size.
 
 ##### Guideline 2: Keep EP and TP Communication Within NVLink Domain
 
-• Goal: Ensure EP×TP fits within the NVLink Domain (typically 8 GPUs in a single node unless Multi-Node NVLink is used).
+- Goal: Ensure EP×TP fits within the NVLink Domain (typically 8 GPUs in a single node unless Multi-Node NVLink is used).
 
-• Why: EP and TP are communication-intensive; NVLink provides much higher bandwidth than cross-node interconnects.
+- Why: EP and TP are communication-intensive; NVLink provides much higher bandwidth than cross-node interconnects.
 
-• Scaling: When scaling beyond the NVLink Domain, prefer PP over expanding TP/EP across nodes.
+- Scaling: When scaling beyond the NVLink Domain, prefer PP over expanding TP/EP across nodes.
 
 Note: For very large MoE models like DeepSeek-V3, EP communication volume may exceed what NVLink can hide. In this case, enable communication-computation overlap (see Section 4.2) to hide EP latency behind computation.
 
 ##### Guideline 3: Use Pipeline Parallelism (PP) for Multi-Node Scaling
 
-• Goal: Use PP to distribute layers across nodes while keeping EP×TP within NVLink.
+- Goal: Use PP to distribute layers across nodes while keeping EP×TP within NVLink.
 
-• VPP: Enable Virtual Pipeline Parallelism to reduce pipeline bubbles when PP ≥ 2.
+- VPP: Enable Virtual Pipeline Parallelism to reduce pipeline bubbles when PP ≥ 2.
 
-• Config: Set --pipeline-model-parallel-layout to control Pipeline Parallelism settings (see Section 7.5). Larger VPP usually reduces pipeline bubbles but increases P2P communications; a middle value often provides the best balance. The workloads of each VPP rank should be balanced to maximize the throughput.
+- Config: Set --pipeline-model-parallel-layout to control Pipeline Parallelism settings (see Section 7.5). Larger VPP usually reduces pipeline bubbles but increases P2P communications; a middle value often provides the best balance. The workloads of each VPP rank should be balanced to maximize the throughput.
 
 Guideline 4: Prefer EP over TP for Expert Layers  EP offers several advantages over TP for MoE layers:
 
-• Better GEMM efficiency: Larger local matrix sizes improve GPU utilization.
+- Better GEMM efficiency: Larger local matrix sizes improve GPU utilization.
 
-• Lower communication: EP has less communication overhead than TP for MoE layers.
+- Lower communication: EP has less communication overhead than TP for MoE layers.
 
-• Simpler computation graph: Easier to overlap communication with computation.
+- Simpler computation graph: Easier to overlap communication with computation.
 
-• Token permutation: When EP = num_experts, local token permutation is eliminated.
+- Token permutation: When EP = num_experts, local token permutation is eliminated.
 
 Example: For Mixtral-8×7B, EP8×TP1 outperforms EP4×TP2.
 
 Guideline 5: Enable Context Parallelism (CP) for Long Sequences
 
-• When to use: Sequence length  $ \geq $ 8K tokens.
+- When to use: Sequence length  $ \geq $ 8K tokens.
 
-• When to avoid: For sequences < 4K tokens, CP overhead typically exceeds benefits.
+- When to avoid: For sequences < 4K tokens, CP overhead typically exceeds benefits.
 
-• Key factor: CP efficiency depends on overlapping communication with computation.
+- Key factor: CP efficiency depends on overlapping communication with computation.
 
-• Config: Set --context-parallel-size to partition sequences across GPUs.
+- Config: Set --context-parallel-size to partition sequences across GPUs.
 
 Example. Consider a 256-expert MoE model on an NVL72 system. Applying Guideline 4, Parallel Folding sets expert TP = 1 so that each expert runs on a single GPU, maximizing GEMM efficiency. With Guideline 2, EP64 fits entirely within the NVLink domain. Guideline 1 then drives the remaining choices: the available memory budget determines TP and PP for attention layers, with DP filling the rest.
 
@@ -2156,21 +2156,21 @@ This report presented Megatron-Core MoE, an open-source stack for training large
 
 The key technical contributions include:
 
-• Multi-Dimensional Parallelism and Parallel Folding. Expert Parallelism integrates seamlessly with tensor, pipeline, context, and data parallelism. MoE Parallel Folding decouples attention and MoE layer configurations, breaking the restrictive EP ≤ DP constraint and enabling flexible parallelism mapping tailored to model architecture and hardware topology.
+- Multi-Dimensional Parallelism and Parallel Folding. Expert Parallelism integrates seamlessly with tensor, pipeline, context, and data parallelism. MoE Parallel Folding decouples attention and MoE layer configurations, breaking the restrictive EP ≤ DP constraint and enabling flexible parallelism mapping tailored to model architecture and hardware topology.
 
-• Memory Optimization. Fine-grained activation recomputation, memory-efficient permutation, precision-aware optimizers with BF16 moments, and CPU activation offloading reduce memory footprint from 199.5 GB to under 80 GB per GPU for DeepSeek-V3, making trillion-parameter training feasible on current hardware.
+- Memory Optimization. Fine-grained activation recomputation, memory-efficient permutation, precision-aware optimizers with BF16 moments, and CPU activation offloading reduce memory footprint from 199.5 GB to under 80 GB per GPU for DeepSeek-V3, making trillion-parameter training feasible on current hardware.
 
-• Communication Optimization. High-performance token dispatchers (DeepEP and HybridEP), and communication-computation overlap transform all-to-all from a bottleneck into a background operation hidden behind expert computation.
+- Communication Optimization. High-performance token dispatchers (DeepEP and HybridEP), and communication-computation overlap transform all-to-all from a bottleneck into a background operation hidden behind expert computation.
 
-• Compute Efficiency. Grouped GEMM kernels batch expert computations for better hardware utilization, kernel fusion consolidates routing and permutation operations, CUDA Graphs reduce launch overhead, and sync-free execution eliminates host-device synchronization for dropless MoE.
+- Compute Efficiency. Grouped GEMM kernels batch expert computations for better hardware utilization, kernel fusion consolidates routing and permutation operations, CUDA Graphs reduce launch overhead, and sync-free execution eliminates host-device synchronization for dropless MoE.
 
 - FP8 Training. Full FP8 support with selective precision, protecting numerically sensitive components (router, embeddings, optimizer states) while aggressively quantizing bulk computation, provides benefits across all three walls simultaneously.
 
-• Long-Context Training. Context Parallelism and Tensor Parallelism scaling maintain constant subsequence lengths per device, enabling training at 16K to 64K+ token sequences where attention computation dominates.
+- Long-Context Training. Context Parallelism and Tensor Parallelism scaling maintain constant subsequence lengths per device, enabling training at 16K to 64K+ token sequences where attention computation dominates.
 
-• Production Features. Load balancing strategies and token dropping ensure stable training, distributed checkpointing enables parallelism-agnostic resharding, upcycling initializes MoE models from dense checkpoints, and multi-token prediction integration supports advanced training objectives.
+- Production Features. Load balancing strategies and token dropping ensure stable training, distributed checkpointing enables parallelism-agnostic resharding, upcycling initializes MoE models from dense checkpoints, and multi-token prediction integration supports advanced training objectives.
 
-• Reinforcement Learning Support. Megatron Core and Megatron-Bridge provide seamless integration with popular RL frameworks, while packed sequence support, dynamic context parallelism, and router replay address the unique challenges of RL post-training workloads.
+- Reinforcement Learning Support. Megatron Core and Megatron-Bridge provide seamless integration with popular RL frameworks, while packed sequence support, dynamic context parallelism, and router replay address the unique challenges of RL post-training workloads.
 
 These optimizations enable Megatron-Core MoE to achieve strong training throughput: DeepSeek-V3 (685B parameters, 256 experts) trains at 1,233/1,048 TFLOPS per GPU on 256 GB300/GB200s and 368 TFLOPS per GPU on 1,024 H100s; Qwen3-235B achieves 974/919 TFLOPS on GB300/GB200 and 320 TFLOPS on H100. The GB300 and GB200 platforms deliver approximately 3× higher token throughput compared to H100, demonstrating the framework's ability to exploit next-generation hardware.
 
@@ -2433,25 +2433,25 @@ This section summarizes the configuration of the most performance-critical optim
 
 DeepSeek-V3
 
-• Dispatcher: HybridEP on GB300/GB200; DeepEP on H100.
+- Dispatcher: HybridEP on GB300/GB200; DeepEP on H100.
 
-• Recompute: None on GB300; mlp on GB200; up_proj, mlp on H100.
+- Recompute: None on GB300; mlp on GB200; up_proj, mlp on H100.
 
-• 1F1B overlap: ON for GB300 and H100; OFF for GB200.
+- 1F1B overlap: ON for GB300 and H100; OFF for GB200.
 
-• CUDA Graphs: attn, moe_router, moe_preprocess on GB300/GB200; OFF on H100.
+- CUDA Graphs: attn, moe_router, moe_preprocess on GB300/GB200; OFF on H100.
 
 These settings are chosen to balance memory headroom, communication overhead, and kernel efficiency for maximum sustained throughput on each platform.
 
 Qwen3-235B
 
-• Dispatcher: HybridEP on GB300/GB200; DeepEP on H100.
+- Dispatcher: HybridEP on GB300/GB200; DeepEP on H100.
 
-• Recompute: moe_act, layernorm on GB200 and H100.
+- Recompute: moe_act, layernorm on GB200 and H100.
 
-• 1F1B overlap: OFF for GB300; ON for GB200 and H100.
+- 1F1B overlap: OFF for GB300; ON for GB200 and H100.
 
-• CUDA Graphs: attn, moe_router, moe_preprocess.
+- CUDA Graphs: attn, moe_router, moe_preprocess.
 
 The resulting configuration pattern reflects a throughput-first tuning strategy under model- and hardware-specific constraints.
 
