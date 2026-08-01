@@ -84,7 +84,7 @@ Let's start from the bottom of the hierarchy and work our way upward, moving fro
 
 The journey of a CUDA program from source code to final execution is governed by a multi-stage compilation process orchestrated by the NVCC compiler driver. The NVCC compiler driver orchestrates the process, splitting the program into Host Code (CPU) and Device Code (GPU).
 
-The Device Code is first compiled into PTX (Parallel Thread Execution) pronounced as "pee-tee-ecks" (or at least I do :)). PTX is NVIDIA's Virtual ISA (Instruction Set Architecture), which provides an architecture-independent, intermediate representation (IR) of the code. The ptxs assembler then takes the PTX code, performs necessary optimisations, and translates it into the Native ISA known as SASS (Streaming ASsembler). This is the lowest-level format in which human-readable code can be written. The SASS code, along with some other metadata are packaged into a CUBIN (CUDA Binary), which is the executable container for a specific GPU architecture. Finally, NVCC bundles one or more CUBINs together with the original PTX into a Fat Binary, which is then embedded inside the final executable alongside the CPU binary code.
+The Device Code is first compiled into PTX (Parallel Thread Execution) pronounced as "pee-tee-ecks" (or at least I do :)). PTX is NVIDIA's Virtual ISA (Instruction Set Architecture), which provides an architecture-independent, intermediate representation (IR) of the code. The ptxas assembler then takes the PTX code, performs necessary optimisations, and translates it into the Native ISA known as SASS (Streaming ASSembler). This is the lowest-level format in which human-readable code can be written. The SASS code, along with some other metadata are packaged into a CUBIN (CUDA Binary), which is the executable container for a specific GPU architecture. Finally, NVCC bundles one or more CUBINs together with the original PTX into a Fat Binary, which is then embedded inside the final executable alongside the CPU binary code.
 
 The inclusion of PTX is crucial for forward compatibility: if the Fat Binary runs on a
 
@@ -141,9 +141,9 @@ Below is a simple visualisation of how this works, including an example from the
 
 Let's take an example and assume we are in the block at row 3 and column 3
 
-Here, block $ _{1} $dx.y = 2 and block $ _{1} $dx.x = 2. The block would look something like this
+Here, blockIdx.y = 2 and blockIdx.x = 2. The block would look something like this
 
-Now, let's also assume that inside this block we are the thread at thread $ _{1} $dx.x = 0 logically operating on row 0 and column 0.
+Now, let's also assume that inside this block we are the thread at threadIdx.x = 0 logically operating on row 0 and column 0.
 
 In matrix multiplication, the coordinates of a position indicate which rows and columns we need to take the dot product of
 
@@ -458,7 +458,7 @@ Since we now launch fewer threads than the number of elements in the shared memo
 
 We have 256 in total per block and we need to load  $ 128 \times 8 = 1,024 $. Hence we need to know two things.
 
-1. The position of the thread within the shared memory (shared4, sharedB).
+1. The position of the thread within the shared memory (sharedA, sharedB).
 
 2. Strides of A and B as we will let each thread load more than one element (We have more elements to load than threads)
 
@@ -670,13 +670,13 @@ float4 tempA = reinterpret_cast<const float4 *>(&A[smem_ty_A * N + smem_tx_A * 4
 
 // Transpose A (instead of $128\times8$ previously for $ex$, now it will be $8\times128$)
 
-sharedA[($mem_tx_A * 4 + 0$)* TILE_SIZE_M + $mem_ty_A] = tempA.x;
+sharedA[(smem_tx_A * 4 + 0) * TILE_SIZE_M + smem_ty_A] = tempA.x;
 
-sharedA[($mem_tx_A * 4 + 1$)* TILE_SIZE_M + $mem_ty_A] = tempA.y;
+sharedA[(smem_tx_A * 4 + 1) * TILE_SIZE_M + smem_ty_A] = tempA.y;
 
-sharedA[($mem_tx_A * 4 + 2$)* TILE_SIZE_M + $mem_ty_A] = tempA.z;
+sharedA[(smem_tx_A * 4 + 2) * TILE_SIZE_M + smem_ty_A] = tempA.z;
 
-sharedA[($mem_tx_A * 4 + 3$)* TILE_SIZE_M + $mem_ty_A] = tempA.w;
+sharedA[(smem_tx_A * 4 + 3) * TILE_SIZE_M + smem_ty_A] = tempA.w;
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//91de7f80-6c06-4c3a-b219-47450f7ec189/markdown_0/imgs/img_in_image_box_65_427_1088_1395.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A36%3A25Z%2F-1%2F%2F9779c204782f2769fdfdd6c63ee44804a0c0b6b06728898ec8d88b89b8b9569d" alt="Image" width="85%" /></div>
 
@@ -992,7 +992,7 @@ let's look exclusively at Warp 0. It has 32 threads (Lanes 0-31) and a  $ 64 \ti
 
 constexpr uint WARP_STEPS_M = (WARP_TILE_M * WARP_TILE_K) / (WARPSIZE * ROWS_PER_THREAD * COLS_PER_THREAD * WARP_STEPS_K); (64 * 64) / (32 * 8 * 4 * 4) = 1
 
-// Warp subtitle is WARP_SUB_M × WARP_SUB_K
+// Warp subtile is WARP_SUB_M × WARP_SUB_K
 
 constexpr uint WARP_SUB_M = WARP_TILE_M / WARP_STEPS_M; (64/1 = 64)
 
@@ -1005,7 +1005,7 @@ So this warp will process its  $ 64 \times 64 $ region as, 4 sub tiles of size  
 
 // Identify the thread position within the warp tile uint lane = threadIdx.x % WARPSIZE; (0,...,31)
 
-const uint threads_per_subtle_row = WARP_SUB_K / COLS_PER_THREAD;
+const uint threads_per_subtile_row = WARP_SUB_K / COLS_PER_THREAD;
 
 const uint thread_row_in_sub = lane / threads_per_subtile_row;
 
@@ -1029,9 +1029,9 @@ To visualise the flow of the computation in our structure, lets analyse the work
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//6273e8ed-398b-4355-9cba-557c9951ead4/markdown_1/imgs/img_in_image_box_97_330_138_375.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A16Z%2F-1%2F%2F92e5a3d6fd29e4a8d41875431385bd6f4876394cd15be2b6a5bb9828cde12203" alt="Image" width="3%" /></div>
 
 
-Our thread performs a matmul between 8 rows of shared4 and 4 tiles of sharedB, each 4 columns wide. The output of this thread four 8x4 output subtiles. Computing the matmul as sum of outer products like we saw before
+Our thread performs a matmul between 8 rows of sharedA and 4 tiles of sharedB, each 4 columns wide. The output of this thread four 8x4 output subtiles. Computing the matmul as sum of outer products like we saw before
 
-Data is copied from shared4 to reg_m and from sharedB to reg_k before the outer product is accumulated into thread_results variable
+Data is copied from sharedA to reg_m and from sharedB to reg_k before the outer product is accumulated into thread_results variable
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//6273e8ed-398b-4355-9cba-557c9951ead4/markdown_1/imgs/img_in_image_box_142_332_1065_1425.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A17Z%2F-1%2F%2F963b8c5153fba01ca79fa9e0ef165868c2a2a2ddda04fbeca8f4572f1079ff2b" alt="Image" width="77%" /></div>
 
@@ -1512,7 +1512,7 @@ We issue them sequentially in the code, but they execute asynchronously on the
 
 wgmma64<1, 1, 1, 0, 0>(d,
 
-&shared4[0],
+&sharedA[0],
 
 &sharedB[0]);
 
@@ -1605,7 +1605,7 @@ During each step, we accumulate an outer product, producing the final result by 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_850_423_1102_651.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A08Z%2F-1%2F%2F551de06be64618621ed14cfc0c5cce3eae3ba827ca037d23aa65fd672cd04a32" alt="Image" width="21%" /></div>
 
 
-with a subtitle of sharedB to update an accumulator tile of size TILE_SIZE_M(64) × TILE_SIZE_N(64).
+with a subtile of sharedB to update an accumulator tile of size TILE_SIZE_M(64) × TILE_SIZE_N(64).
 
 The operand placement rules tell us:
 
@@ -2039,7 +2039,7 @@ if (is_producer) {
 else {
     // Consumer warp groups: Execute WGMMA compute
     // Accumulator registers - declared inside consumer branch only so
-    // ptxs doesn't allocate them for the producer warp group
+    // ptxas doesn't allocate them for the producer warp group
     float d[TILE_SIZE_M / WGMMA_M / num_consumer_groups][WGMMA_N / 16][8];
     memset(d, 0, sizeof(d));
 
