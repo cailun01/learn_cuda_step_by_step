@@ -162,20 +162,23 @@ Each SM groups threads in a thread block into warps, which are sets of 32 thread
 
 The code for this kernel looks like this:
 
+```cuda
 template <const uint BLOCK_SIZE>
-__global__ void sgemm_coalesced(const float* __restrict__ A, const float* __restrict__ B, float* __int M, int N, int K, float alpha, float beta) {
+__global__ void sgemm_coalesced(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C,
+    int M, int N, int K, float alpha, float beta) {
     // flattened IDs remapping
     uint row = blockIdx.y * BLOCK_SIZE + (threadIdx.x / BLOCK_SIZE);
     uint column = blockIdx.x * BLOCK_SIZE + (threadIdx.x % BLOCK_SIZE);
-}
 
-if (row < M && column < K) {
-    float cumulative_sum = 0.0f;
-    for (int n = 0; n < N; n++) {
-        cumulative_sum += A[row * N + n] * B[n * K + column];
+    if (row < M && column < K) {
+        float cumulative_sum = 0.0f;
+        for (int n = 0; n < N; n++) {
+            cumulative_sum += A[row * N + n] * B[n * K + column];
+        }
+        C[row * K + column] = (alpha * cumulative_sum) + (beta * (C[row * K + column]));
     }
-    C[row * K + column] = (alpha * cumulative_sum) + (beta * (C[row * K + column]));
 }
+```
 
 The remapping I mentioned happens here. If we had launched the block as two dimensional, we would simply use threadIdx.x and threadIdx.y directly, rather than computing them through threadIdx.x % BLOCK_SIZE and threadIdx.x / BLOCK_SIZE respectively. $ ^{8} $ I like to visualise this remapping as if I was given a seat number in a cinema without being told which row or seat. Suppose each row has six seats and I am given seat number 7. Since my drawing uses 1 based numbering, I first subtract one to convert to a zero based system: `6 = 7 - 1`. Dividing by the number of seats per row gives the row index: `6 / 6 = 1`, which corresponds to row 2 in 1 based indexing. The remainder tells me the seat within that row: `6 % 6 = 0`, which becomes seat 1 in 1 based indexing. So seat 7 is the first seat of the second row. Dividing by the number of seats per row tells us how many complete rows we skip, and the remainder gives the seat position within that row.
 
@@ -300,51 +303,53 @@ Putting the logic together and applying it to our actual launch configuration, t
 
 The full code looks like this:
 
+```cuda
 template <const uint TILE_SIZE>
-__global__ void sgemm_tiled_shared(const float* __restrict__ A, const float* __restrict__ B, float* int M, int N, int K, float alpha, float beta) {
+__global__ void sgemm_tiled_shared(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C,
+    int M, int N, int K, float alpha, float beta) {
     // Allocate shared memory
     __shared__ float sharedA[TILE_SIZE * TILE_SIZE];
     __shared__ float sharedB[TILE_SIZE * TILE_SIZE];
 
-    // Identify the tile of C this thread block is responsible for (We assume tiles are same size)
+    // Identify the tile of C this thread block is responsible for (We assume tiles are same size as block)
+    const uint block_row = blockIdx.y;
+    const uint block_column = blockIdx.x;
 
-const uint block_row = blockIdx.y;
-const uint block_column = blockIdx.x;
+    // Calculate position of thread within tile (Remapping from 1-D to 2-D)
+    const uint ty = threadIdx.x / TILE_SIZE; // (0, TILE_SIZE-1)
+    const uint tx = threadIdx.x % TILE_SIZE; // (0, TILE_SIZE-1)
 
-// Calculate position of thread within tile (Remapping from 1-D to 2-D)
-const uint ty = threadIdx.x / TILE_SIZE; // (0, TILE_SIZE-1)
-const uint tx = threadIdx.x % TILE_SIZE; // (0, TILE_SIZE-1)
+    // Move pointers from A[0], B[0] and C[0] to the starting positions of the tile
+    A += block_row * TILE_SIZE * N; // Move pointer (block_row * TILE_SIZE) rows down
+    B += block_column * TILE_SIZE; // Move pointer (block_column * TILE_SIZE) columns to the right
+    C += (block_row * TILE_SIZE * K) + (block_column * TILE_SIZE); // Move pointer (block_row * TILE_SIZE * K) rows down then (block_column * TILE_SIZE) columns to the right
 
-// Move pointers from A[0], B[0] and C[0] to the starting positions of the tile
-A += block_row * TILE_SIZE * N; // Move pointer (block_row * TILE_SIZE) rows down
-B += block_column * TILE_SIZE; // Move pointer (block_column * TILE_SIZE) columns to the right
-C += (block_row * TILE_SIZE * K) + (block_column * TILE_SIZE); // Move pointer (block_row * TILE_SIZE)
+    // Calculate how many tiles we have
+    const uint num_tiles = CEIL_DIV(N, TILE_SIZE);
+    float cumulative_sum = 0.0f;
 
-// Calculate how many tiles we have
-const uint num_tiles = CEIL_DIV(N, TILE_SIZE);
-float cumulative_sum = 0.0f;
+    // Iterate over tiles (Phase 1: Loading data)
+    for (int t = 0; t < num_tiles; t++) {
+        sharedA[ty * TILE_SIZE + tx] = A[ty * N + tx];
+        sharedB[ty * TILE_SIZE + tx] = B[ty * K + tx];
 
-// Iterate over tiles (Phase 1: Loading data)
-for (int t = 0; t < num_tiles; t++) {
-    sharedA[ty * TILE_SIZE + tx] = A[ty * N + tx];
-    sharedB[ty * TILE_SIZE + tx] = B[ty * K + tx];
+        __syncthreads();
 
-    __syncthreads();
+        // Phase 2: Compute partial results iteratively
+        for (int i = 0; i < TILE_SIZE; i++) {
+            cumulative_sum += sharedA[ty * TILE_SIZE + i] * sharedB[i * TILE_SIZE + tx];
+        }
 
-    // Phase 2: Compute partial results iteratively
-    for (int i = 0; i < TILE_SIZE; i++) {
-        cumulative_sum += sharedA[ty * TILE_SIZE + i] * sharedB[i * TILE_SIZE + tx];
+        __syncthreads();
+
+        // Move all pointers to the starting positions of the next tile
+        A += TILE_SIZE; // Move right
+        B += TILE_SIZE * K; // Move down
     }
-
-    __syncthreads();
-
-    // Move all pointers to the starting positions of the next tile
-    A += TILE_SIZE; // Move right
-    B += TILE_SIZE * K; // Move down
+    // Write results back to C
+    C[ty * K + tx] = (alpha * cumulative_sum) + (beta * C[ty * K + tx]);
 }
-
-// Write results back to C
-C[ty * K + tx] = (alpha * cumulative_sum) + (beta * C[ty * K + tx]);
+```
 
 While this kernel achieves approximately a $1.7\times$ throughput improvement over the previous kernel and now reaches $13.9\%$ relative to cuBLAS (FP32), profiling it with Nvidia’s Nsight Compute reveals a few key problems.
 
@@ -476,68 +481,78 @@ Now lets look at the calculation part (dummy example)
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//e58a1f92-8cc5-4c3d-8e89-eabf125241b3/markdown_1/imgs/img_in_image_box_623_660_1089_1060.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A16%3A04Z%2F-1%2F%2Fe94af97d41500ca41b4d8e37a92c3abfd5efdfa1dc11a745c1c28ab851363279" alt="Image" width="39%" /></div>
 
 
-int M, int N, int K, float alpha, float beta) {
+```cuda
+template <const uint TILE_SIZE_M, const uint TILE_SIZE_N, const uint TILE_SIZE_K, const uint ROWS_PER_THREAD>
+__global__ void sgemm_1D_registertiling(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C,
+    int M, int N, int K, float alpha, float beta) {
 
-// Allocate shared memory
-shared_float sharedA[TILE_SIZE_M * TILE_SIZE_N];
-shared_float sharedB[TILE_SIZE_N * TILE_SIZE_K];
+    // Allocate shared memory
+    __shared__ float sharedA[TILE_SIZE_M * TILE_SIZE_N];
+    __shared__ float sharedB[TILE_SIZE_N * TILE_SIZE_K];
 
-// Identify the tile of C this thread block is responsible for
-const uint block_row = blockIdx.y;
-const uint block_column = blockIdx.x;
+    // Identify the tile of C this thread block is responsible for
+    const uint block_row = blockIdx.y;
+    const uint block_column = blockIdx.x;
 
-// Calculate position of thread within tile (Remapping from 1-D to 2-D)
-const uint ty = threadIdx.x / TILE_SIZE_K;
-const uint tx = threadIdx.x % TILE_SIZE_K;
+    // Calculate position of thread within tile (Remapping from 1-D to 2-D)
+    const uint ty = threadIdx.x / TILE_SIZE_K;
+    const uint tx = threadIdx.x % TILE_SIZE_K;
 
-// Move pointers from A[0], B[0] and C[0] to the starting positions of the tile
-A += block_row * TILE_SIZE_M * N;
-B += block_column * TILE_SIZE_K;
-C += (block_row * TILE_SIZE_M * K) + (block_column * TILE_SIZE_K);
+    // Move pointers from A[0], B[0] and C[0] to the starting positions of the tile
+    A += block_row * TILE_SIZE_M * N;
+    B += block_column * TILE_SIZE_K;
+    C += (block_row * TILE_SIZE_M * K) + (block_column * TILE_SIZE_K);
 
-// Calculate position of thread within shared memory tile
-const uint smem_ty_A = threadIdx.x / TILE_SIZE_N;
-const uint smem_tx_A = threadIdx.x % TILE_SIZE_N;
+    // Calculate position of thread within shared memory tile
+    const uint smem_ty_A = threadIdx.x / TILE_SIZE_N;
+    const uint smem_tx_A = threadIdx.x % TILE_SIZE_N;
 
-const uint smem_ty_B = threadIdx.x / TILE_SIZE_K;
-const uint smem_tx_B = threadIdx.x % TILE_SIZE_K;
+    const uint smem_ty_B = threadIdx.x / TILE_SIZE_K;
+    const uint smem_tx_B = threadIdx.x % TILE_SIZE_K;
 
-// Calculate number of tiles
-const uint num_tiles = CEIL_DIV(N, TILE_SIZE_N);
+    // Calculate number of tiles
+    const uint num_tiles = CEIL_DIV(N, TILE_SIZE_N);
 
-// Initialise thread-local results in registers
-float thread_results[ROWS_PER_THREAD] = {0.0f};
+    // Initialise thread-local results in registers
+    float thread_results[ROWS_PER_THREAD] = {0.0f};
 
-// Iterate over tiles
-for (int t = 0; t < num_tiles; t++) {
-    sharedA[smem_ty_A * TILE_SIZE_N + smem_tx_A] = A[smem_ty_A * N + smem_tx_A];
-    sharedB[smem_ty_B * TILE_SIZE_K + smem_tx_B] = B[smem_ty_B * K + smem_tx_B];
-    __syncthreads();
+    // Iterate over tiles
+    for (int t = 0; t < num_tiles; t++) {
+        sharedA[smem_ty_A * TILE_SIZE_N + smem_tx_A] =
+            A[smem_ty_A * N + smem_tx_A];
 
-    // Inner computation loop
-    for (int i = 0; i < TILE_SIZE_N; i++) {
-        float fixed_B = sharedB[i * TILE_SIZE_K + tx];
-        for (int row = 0; row < ROWS_PER_THREAD; row++) {
-            uint global_row_idx = ty * ROWS_PER_THREAD + row;
-            thread_results[row] += sharedA[global_row_idx * TILE_SIZE_N + i] * fixed_B;
+        sharedB[smem_ty_B * TILE_SIZE_K + smem_tx_B] =
+            B[smem_ty_B * K + smem_tx_B];
+
+        __syncthreads();
+
+        // Inner computation loop
+        for (int i = 0; i < TILE_SIZE_N; i++) {
+            float fixed_B = sharedB[i * TILE_SIZE_K + tx];
+            for (int row = 0; row < ROWS_PER_THREAD; row++) {
+                uint global_row_idx = ty * ROWS_PER_THREAD + row;
+                thread_results[row] +=
+                    sharedA[global_row_idx * TILE_SIZE_N + i] *
+                    fixed_B;
+            }
         }
+
+        __syncthreads();
+
+        // Move to next tile
+        A += TILE_SIZE_N;
+        B += TILE_SIZE_N * K;
     }
 
-    __syncthreads();
-
-    // Move to next tile
-    A += TILE_SIZE_N;
-    B += TILE_SIZE_N * K;
+    // Write results back to C
+    for (int row = 0; row < ROWS_PER_THREAD; row++) {
+        uint global_row_idx = ty * ROWS_PER_THREAD + row;
+        C[global_row_idx * K + tx] =
+            (alpha * thread_results[row]) +
+            (beta * C[global_row_idx * K + tx]);
+    }
 }
-
-// Write results back to C
-for (int row = 0; row < ROWS_PER_THREAD; row++) {
-    uint global_row_idx = ty * ROWS_PER_THREAD + row;
-    C[global_row_idx * K + tx] = (alpha * thread_results[row]) + (beta * C[global_row_idx * K + tx]);
-}
-
-}
-}
+```
 
 Last kernel reduced memory IO stalls, but we were still doing too many shared memory reads per thread per output:
 
@@ -677,9 +692,9 @@ smem_tx_A runs from 0  $ \rightarrow $ 1
 
 
 for (int t = 0; t < num_tiles; t++) {
-    float4 tempA = reinterpret_cast<const float4 *>&(A[smem_ty_A * N + smem_tx_A * 4])[0];
-    float4 tempB = reinterpret_cast<const float4 *>&(B[smem_ty_B * K + smem_tx_B * 4])[0];
-     reinterpret_cast<float4 *>&(sharedB[smem_ty_B * TILE_SIZE_K + smem_tx_B * 4])[0] = tempB;
+    float4 tempA = reinterpret_cast<const float4 *>(&A[smem_ty_A * N + smem_tx_A * 4])[0];
+    float4 tempB = reinterpret_cast<const float4 *>(&B[smem_ty_B * K + smem_tx_B * 4])[0];
+     reinterpret_cast<float4 *>(&sharedB[smem_ty_B * TILE_SIZE_K + smem_tx_B * 4])[0] = tempB;
 }
 
 ##### SASS
@@ -799,7 +814,7 @@ Now we still have the actually bigger conflict which is the five-way bank confli
 for (int col = 0; col < COLS_PER_THREAD; col += 4) {
     uint global_smem_col_idx = tx * COLS_PER_THREAD + col;
     float4 temp_shared_B =
-        reinterpret_cast<float4？（&sharedB[i * TILE_SIZE_K + global_smem_col_idx)][0];
+        reinterpret_cast<float4*>(&sharedB[i * TILE_SIZE_K + global_smem_col_idx])[0];
     reg_k[col + 0] = temp_shared_B.x;
     reg_k[col + 1] = temp_shared_B.y;
     reg_k[col + 2] = temp_shared_B.z;
@@ -826,7 +841,10 @@ The important bit here is that padding does not fix this load conflict. Padding 
 
 The final code for our padded vectorised 2D register tiling kernel looks like this:
 
-template <const uint TILE_SIZE_M, const uint TILE_SIZE_N, const uint TILE_SIZE_K, const uint ROWS_PER_global__void sgemm_vectorised(const float *__restrict__A, const float *__restrict__B, float *__int M, int N, int K, float alpha, float beta)
+```cuda
+template <const uint TILE_SIZE_M, const uint TILE_SIZE_N, const uint TILE_SIZE_K, const uint ROWS_PER_THREAD, const uint COLS_PER_THREAD>
+__global__ void sgemm_vectorised(const float *__restrict__ A, const float *__restrict__ B, float *__restrict__ C,
+                                 int M, int N, int K, float alpha, float beta)
 {
     // Allocate shared memory. Use padded leading strides that keep float4 alignment
     constexpr uint STRIDE_A = (TILE_SIZE_M % 32u == 0u) ? (TILE_SIZE_M + 4u) : TILE_SIZE_M;
@@ -853,82 +871,86 @@ template <const uint TILE_SIZE_M, const uint TILE_SIZE_N, const uint TILE_SIZE_K
 
     // Map each thread to one 4-float chunk
     const uint smem_ty_A = threadIdx.x / (TILE_SIZE_N / 4);
+    const uint smem_tx_A = threadIdx.x % (TILE_SIZE_N / 4);
 
-const uint smem_tx_A = threadIdx.x % (TILE_SIZE_N / 4);
-const uint smem_ty_B = threadIdx.x / (TILE_SIZE_K / 4);
-const uint smem_tx_B = threadIdx.x % (TILE_SIZE_K / 4);
-// Tile count
-const uint num_tiles = CEIL_DIV(N, TILE_SIZE_N);
-float thread_results[ROWS_PER_THREAD * COLS_PER_THREAD] = {0.0f};
-float reg_m[ROWS_PER_THREAD] = {0.0f};
-float reg_k[COLS_PER_THREAD] = {0.0f};
+    const uint smem_ty_B = threadIdx.x / (TILE_SIZE_K / 4);
+    const uint smem_tx_B = threadIdx.x % (TILE_SIZE_K / 4);
 
-// Outer Loop iterate over tiles
-for (int t = 0; t < num_tiles; t++)
-{
-    // Populate smem using vector loads
-    float4 tempA = reinterpret_cast<const float4 *>&A[smem_ty_A * N + smem_tx_A * 4]][0];
-    sharedA[(smem_tx_A * 4 + 0) * STRIDE_A + smem_ty_A] = tempA.x;
-    sharedA[(smem_tx_A * 4 + 1) * STRIDE_A + smem_ty_A] = tempA.y;
-    sharedA[(smem_tx_A * 4 + 2) * STRIDE_A + smem_ty_A] = tempA.z;
-    sharedA[(smem_tx_A * 4 + 3) * STRIDE_A + smem_ty_A] = tempA.w;
+    // Tile count
+    const uint num_tiles = CEIL_DIV(N, TILE_SIZE_N);
+    float thread_results[ROWS_PER_THREAD * COLS_PER_THREAD] = {0.0f};
+    float reg_m[ROWS_PER_THREAD] = {0.0f};
+    float reg_k[COLS_PER_THREAD] = {0.0f};
 
-    float4 tempB = reinterpret_cast<const float4 *>&B[smem_ty_B * K + smem_tx_B * 4]][0];
-     reinterpret_cast<float4 *>&sharedB[smem_ty_B * STRIDE_B + smem_tx_B * 4]][0] = tempB;
-
-    __syncthreads();
-
-    // Outer Loop over shared dimension N
-    for (int i = 0; i < TILE_SIZE_N; i++)
+    // Outer loop iterate over tiles
+    for (int t = 0; t < num_tiles; t++)
     {
-        // Load regs from sharedA
-        for (int row = 0; row < ROWS_PER_THREAD; row += 4)
+        // Populate smem using vector loads
+        float4 tempA = reinterpret_cast<const float4 *>(&A[smem_ty_A * N + smem_tx_A * 4])[0];
+        sharedA[(smem_tx_A * 4 + 0) * STRIDE_A + smem_ty_A] = tempA.x;
+        sharedA[(smem_tx_A * 4 + 1) * STRIDE_A + smem_ty_A] = tempA.y;
+        sharedA[(smem_tx_A * 4 + 2) * STRIDE_A + smem_ty_A] = tempA.z;
+        sharedA[(smem_tx_A * 4 + 3) * STRIDE_A + smem_ty_A] = tempA.w;
+
+        float4 tempB = reinterpret_cast<const float4 *>(&B[smem_ty_B * K + smem_tx_B * 4])[0];
+        reinterpret_cast<float4 *>(&sharedB[smem_ty_B * STRIDE_B + smem_tx_B * 4])[0] = tempB;
+
+        __syncthreads();
+
+        // Outer loop over shared dimension N
+        for (int i = 0; i < TILE_SIZE_N; i++)
         {
-            uint global_smem_row_idx = ty * ROWS_PER_THREAD + row;
-            float4 temp_shared_A = reinterpret_cast<float4 *>&sharedA[i * STRIDE_A + global_smem_row_id + i];
-            reg_m[row + 0] = temp_shared_A.x;
-            reg_m[row + 1] = temp_shared_A.y;
-            reg_m[row + 2] = temp_shared_A.z;
-            reg_m[row + 3] = temp_shared_A.w;
+            // Load regs from sharedA
+            for (int row = 0; row < ROWS_PER_THREAD; row += 4)
+            {
+                uint global_smem_row_idx = ty * ROWS_PER_THREAD + row;
+                float4 temp_shared_A = reinterpret_cast<float4 *>(&sharedA[i * STRIDE_A + global_smem_row_idx])[0];
+                reg_m[row + 0] = temp_shared_A.x;
+                reg_m[row + 1] = temp_shared_A.y;
+                reg_m[row + 2] = temp_shared_A.z;
+                reg_m[row + 3] = temp_shared_A.w;
+            }
+
+            // Load regs from sharedB
+            for (int col = 0; col < COLS_PER_THREAD; col += 4)
+            {
+                uint global_smem_col_idx = tx * COLS_PER_THREAD + col;
+                float4 temp_shared_B = reinterpret_cast<float4 *>(&sharedB[i * STRIDE_B + global_smem_col_idx])[0];
+                reg_k[col + 0] = temp_shared_B.x;
+                reg_k[col + 1] = temp_shared_B.y;
+                reg_k[col + 2] = temp_shared_B.z;
+                reg_k[col + 3] = temp_shared_B.w;
+            }
+
+            // Outer product
+            for (uint m = 0; m < ROWS_PER_THREAD; m++)
+                for (uint k = 0; k < COLS_PER_THREAD; k++)
+                    thread_results[m * COLS_PER_THREAD + k] += reg_m[m] * reg_k[k];
         }
 
-        // Load regs from sharedB
-        for (int col = 0; col < COLS_PER_THREAD; col += 4)
-        {
-            uint global_smem_col_idx = tx * COLS_PER_THREAD + col;
-            float4 temp_shared_B = reinterpret_cast<float4 *>&sharedB[i * STRIDE_B + global_smem_col_id + i];
-            reg_k[col + 0] = temp_shared_B.x;
-            reg_k[col + 1] = temp_shared_B.y;
-            reg_k[col + 2] = temp_shared_B.z;
-            reg_k[col + 3] = temp_shared_B.w;
-        }
+        __syncthreads();
 
-        // Outer product
-        for (uint m = 0; m < ROWS_PER_THREAD; m++)
-            for (uint k = 0; k < COLS_PER_THREAD; k++)
-            thread_results[m * COLS_PER_THREAD + k] += reg_m[m] * reg_k[k];
+        A += TILE_SIZE_N;
+        B += TILE_SIZE_N * K;
     }
 
-    __syncthreads();
+    // Write results back
+    for (uint row = 0; row < ROWS_PER_THREAD; row++)
+        for (uint col = 0; col < COLS_PER_THREAD; col += 4)
+        {
+            uint global_row_idx = ty * ROWS_PER_THREAD + row;
+            uint global_col_idx = tx * COLS_PER_THREAD + col;
+            float4 tempC = reinterpret_cast<float4 *>(&C[global_row_idx * K + global_col_idx])[0];
 
-    A += TILE_SIZE_N;
-    B += TILE_SIZE_N * K;
+            tempC.x = (alpha * thread_results[row * COLS_PER_THREAD + col]) + (beta * tempC.x);
+            tempC.y = (alpha * thread_results[row * COLS_PER_THREAD + col + 1]) + (beta * tempC.y);
+            tempC.z = (alpha * thread_results[row * COLS_PER_THREAD + col + 2]) + (beta * tempC.z);
+            tempC.w = (alpha * thread_results[row * COLS_PER_THREAD + col + 3]) + (beta * tempC.w);
+
+            reinterpret_cast<float4 *>(&C[global_row_idx * K + global_col_idx])[0] = tempC;
+        }
 }
-
-// Write results back
-for (uint row = 0; row < ROWS_PER_THREAD; row++)
-    for (uint col = 0; col < COLS_PER_THREAD; col += 4)
-    {
-
-uint global_row_idx = ty * ROWS_PER_THREAD + row;
-uint global_col_idx = tx * COLS_PER_THREAD + col;
-float4 tempC = reinterpret_cast<float4 *(&C[global_row_idx * K + global_col_idx])[0];
-tempC.x = (alpha * thread_results[row * COLS_PER_THREAD + col]) + (beta * tempC.x);
-tempC.y = (alpha * thread_results[row * COLS_PER_THREAD + col + 1]) + (beta * tempC.y);
-tempC.z = (alpha * thread_results[row * COLS_PER_THREAD + col + 2]) + (beta * tempC.z);
-tempC.w = (alpha * thread_results[row * COLS_PER_THREAD + col + 3]) + (beta * tempC.w);
-
-reinterpret_cast<float4 *(&C[global_row_idx * K + global_col_idx])[0] = tempC;
+```
 
 ### Kernel 6: Warp Tiling
 
@@ -1085,7 +1107,7 @@ for (int i = 0; i < TILE_SIZE_N; i++)
     for (int row = 0; row < ROWS_PER_THREAD; row += 4)
     {
         const float4 va =
-        reinterpret_cast<const float4？（&sharedA[i * STRIDE_A + base_row + row])[0];
+        reinterpret_cast<const float4*>(&sharedA[i * STRIDE_A + base_row + row])[0];
 
         reg_m[wSubRow * ROWS_PER_THREAD + row + 0] = va.x;
         reg_m[wSubRow * ROWS_PER_THREAD + row + 1] = va.y;
@@ -1104,7 +1126,7 @@ for (int i = 0; i < TILE_SIZE_N; i++)
         for (int col = 0; col < COLS_PER_THREAD; col += 4)
         {
             const float4 vb =
-            reinterpret_cast<const float4？（&sharedB[i * STRIDE_B + col_base + col])[0];
+            reinterpret_cast<const float4*>(&sharedB[i * STRIDE_B + col_base + col])[0];
 
             reg_k[wSubCol * COLS_PER_THREAD + col + 0] = vb.x;
             reg_k[wSubCol * COLS_PER_THREAD + col + 1] = vb.y;
@@ -1709,19 +1731,27 @@ Once all WGMMA instructions for a given  $ \kappa $-iteration have been issued a
 
 I'll first show the code snippet responsible for the stores. Then, I'll revisit the full register fragment layout for the accumulator D (which corresponds to C in our code), as defined in the documentation. However, instead of trying to interpret the entire warp-group layout at once, I'll explain it by focusing on a single thread (specifically thread 0). By understanding how one thread's register fragments map to output elements, the full layout naturally falls into place.
 
+```cuda
 for (int m_it = 0; m_it < TILE_SIZE_M / WGMMA_M; ++m_it) {
     for (int n_it = 0; n_it < TILE_SIZE_N / WGMMA_N; ++n_it) {
         for (int w = 0; w < WGMMA_N / 16; ++w) { // w = {0, 1, 2, 3}
-        // (16 * w) selects the base col of the 16 col block
-        int col = 16 * w + 2 * (tid % 4);
-        #define IDX(i, j) ((j + n_it * WGMMA_N) * M + ((i + m_it * WGMMA_M))
-        // Apply alpha scaling to accumulator results and add beta*C
-        block_C[IDX(row, col)] = __float2bfloat16(alpha * d[w][0] + beta * bfloat162float(block_C[IDX(row, col + 1)]) = __float2bfloat16(alpha * d[w][1] + beta * bfloat162float(block_C[IDX(row + 8, col)]) = __float2bfloat16(alpha * d[w][2] + beta * bfloat162float(block_C[IDX(row + 8, col + 1)]) = __float2bfloat16(alpha * d[w][3] + beta * bfloat162f1
-        block_C[IDX(row, col + 8))] = __float2bfloat16(alpha * d[w][4] + beta * bfloat162float(block_C[IDX(row, col + 9))] = __float2bfloat16(alpha * d[w][5] + beta * bfloat162float(block_C[IDX(row + 8, col + 8))] = __float2bfloat16(alpha * d[w][6] + beta * bfloat162f1
-        block_C[IDX(row + 8, col + 9))] = __float2bfloat16(alpha * d[w][7] + beta * bfloat162f1
-        #undef IDX
+            // (16 * w) selects the base col of the 16 col block
+            int col = 16 * w + 2 * (tid % 4);
+            #define IDX(i, j) ((j + n_it * WGMMA_N) * M + ((i) + m_it * WGMMA_M))
+            // Apply alpha scaling to accumulator results and add beta*C
+            block_C[IDX(row, col)] = __float2bfloat16(alpha * d[w][0] + beta * __bfloat162float(block_C[IDX(row, col)]));
+            block_C[IDX(row, col + 1)] = __float2bfloat16(alpha * d[w][1] + beta * __bfloat162float(block_C[IDX(row, col + 1)]));
+            block_C[IDX(row + 8, col)] = __float2bfloat16(alpha * d[w][2] + beta * __bfloat162float(block_C[IDX(row + 8, col)]));
+            block_C[IDX(row + 8, col + 1)] = __float2bfloat16(alpha * d[w][3] + beta * __bfloat162float(block_C[IDX(row + 8, col + 1)]));
+            block_C[IDX(row, col + 8)] = __float2bfloat16(alpha * d[w][4] + beta * __bfloat162float(block_C[IDX(row, col + 8)]));
+            block_C[IDX(row, col + 9)] = __float2bfloat16(alpha * d[w][5] + beta * __bfloat162float(block_C[IDX(row, col + 9)]));
+            block_C[IDX(row + 8, col + 8)] = __float2bfloat16(alpha * d[w][6] + beta * __bfloat162float(block_C[IDX(row + 8, col + 8)]));
+            block_C[IDX(row + 8, col + 9)] = __float2bfloat16(alpha * d[w][7] + beta * __bfloat162float(block_C[IDX(row + 8, col + 9)]));
+            #undef IDX
+        }
     }
 }
+```
 
 Here, each thread computes the  $ \text{row} $ index it is responsible for based on its  $ \text{warp} $ and  $ \text{lane} $. The nested loops that follow iterate over the logical tiles in the  $ \text{M} $ and  $ \text{N} $ dimensions, and over the internal fragment structure. For each iteration, the thread writes out the corresponding elements from its accumulator registers into the correct positions in GMEM.
 
@@ -2216,7 +2246,8 @@ CUTLASS seems to apply a SMEM swizzle for the epilogue, but I will use padding a
 
 The epilogue therefore, will look like this:
 
-int tid = threadIdx.x % 128;
+```cuda
+int tid  = threadIdx.x % 128;
 int lane = tid % 32;
 int warp = tid / 32;
 uint32_t row = warp * 16 + lane / 4;
@@ -2230,84 +2261,20 @@ constexpr int TILE_M_PAD = TILE_SIZE_M + 8;
 
 // Phase 1: alpha-scaled accumulators -> shared staging tile
 for (int m_iter = 0; m_iter < rows_per_consumer_warp_group / WGMMA_M; m_iter++) {
-    int row_tile_base_C = (consumer_warp_group_idx * rows_per_consumer_warp_group) + (m_iter * WGMMA_M + (r));
+    int row_tile_base_C = (consumer_warp_group_idx * rows_per_consumer_warp_group) + (m_iter * WGMMA_M);
     for (int w = 0; w < WGMMA_N / 16; w++) {
         int col = 16 * w + 2 * (tid % 4);
         s.C_epi[IDX_SMEM(row + row_tile_base_C, col)] = __float2bfloat16(alpha * d[m_iter][w][0]);
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 1)] = __float2bfloat16(alpha * d[m_iter][w][1];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 2)] = __float2bfloat16(alpha * d[m_iter][w][2];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 3)] = __float2bfloat16(alpha * d[m_iter][w][4];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 4)] = __float2bfloat16(alpha * d[m_iter][w][5];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 5)] = __float2bfloat16(alpha * d[m_iter][w][6];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 6)] = __float2bfloat16(alpha * d[m_iter][w][7];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 7)] = __float2bfloat16(alpha * d[m_iter][w][8];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 8)] = __float2bfloat16(alpha * d[m_iter][w][9];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 9)] = __float2bfloat16(alpha * d[m_iter][w][10];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 10)] = __float2bfloat16(alpha * d[m_iter][w][11];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 11)] = __float2bfloat16(alpha * d[m_iter][w][12];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 12)] = __float2bfloat16(alpha * d[m_iter][w][13];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 13)] = __float2bfloat16(alpha * d[m_iter][w][14];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 14)] = __float2bfloat16(alpha * d[m_iter][w][15];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 15)] = __float2bfloat16(alpha * d[m_iter][w][16];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 16)] = __float2bfloat16(alpha * d[m_iter][w][17];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 17)] = __float2bfloat16(alpha * d[m_iter][w][18];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 18)] = __float2bfloat16(alpha * d[m_iter][w][19];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 19)] = __float2bfloat16(alpha * d[m_iter][w][20];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 20)] = __float2bfloat16(alpha * d[m_iter][w][21];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 21)] = __float2bfloat16(alpha * d[m_iter][w][22];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 22)] = __float2bfloat16(alpha * d[m_iter][w][23];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 23)] = __float2bfloat16(alpha * d[m_iter][w][24];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 24)] = __float2bfloat16(alpha * d[m_iter][w][25];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 25)] = __float2bfloat16(alpha * d[m_iter][w][26];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 26)] = __float2bfloat16(alpha * d[m_iter][w][27];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 27)] = __float2bfloat16(alpha * d[m_iter][w][28];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 28)] = __float2bfloat16(alpha * d[m_iter][w][29];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 29)] = __float2bfloat16(alpha * d[m_iter][w][30];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 30)] = __float2bfloat16(alpha * d[m_iter][w][31];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 31)] = __float2bfloat16(alpha * d[m_iter][w][32];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 32)] = __float2bfloat16(alpha * d[m_iter][w][33];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 33)] = __float2bfloat16(alpha * d[m_iter][w][34];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 34)] = __float2bfloat16(alpha * d[m_iter][w][35];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 35)] = __float2bfloat16(alpha * d[m_iter][w][36];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 36)] = __float2bfloat16(alpha * d[m_iter][w][37];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 37)] = __float2bfloat16(alpha * d[m_iter][w][38];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 38)] = __float2bfloat16(alpha * d[m_iter][w][39];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 39)] = __float2bfloat16(alpha * d[m_iter][w][40];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 40)] = __float2bfloat16(alpha * d[m_iter][w][41];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 41)] = __float2bfloat16(alpha * d[m_iter][w][42];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 42)] = __float2bfloat16(alpha * d[m_iter][w][43];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 43)] = __float2bfloat16(alpha * d[m_iter][w][44];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 44)] = __float2bfloat16(alpha * d[m_iter][w][45];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 45)] = __float2bfloat16(alpha * d[m_iter][w][46];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 46)] = __float2bfloat16(alpha * d[m_iter][w][47];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 47)] = __float2bfloat16(alpha * d[m_iter][w][48];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 48)] = __float2bfloat16(alpha * d[m_iter][w][49];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 49)] = __float2bfloat16(alpha * d[m_iter][w][50];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 50)] = __float2bfloat16(alpha * d[m_iter][w][51];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 51)] = __float2bfloat16(alpha * d[m_iter][w][52];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 52)] = __float2bfloat16(alpha * d[m_iter][w][53];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 53)] = __float2bfloat16(alpha * d[m_iter][w][54];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 54)] = __float2bfloat16(alpha * d[m_iter][w][55];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 55)] = __float2bfloat16(alpha * d[m_iter][w][56];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 56)] = __float2bfloat16(alpha * d[m_iter][w][57];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 57)] = __float2bfloat16(alpha * d[m_iter][w][58];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 58)] = __float2bfloat16(alpha * d[m_iter][w][59];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 59)] = __float2bfloat16(alpha * d[m_iter][w][60];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 60)] = __float2bfloat16(alpha * d[m_iter][w][61];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 61)] = __float2bfloat16(alpha * d[m_iter][w][62];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 62)] = __float2bfloat16(alpha * d[m_iter][w][63];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 63)] = __float2bfloat16(alpha * d[m_iter][w][64];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 64)] = __float2bfloat16(alpha * d[m_iter][w][65];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 65)] = __float2bfloat16(alpha * d[m_iter][w][66];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 66)] = __float2bfloat16(alpha * d[m_iter][w][67];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 67)] = __float2bfloat16(alpha * d[m_iter][w][68];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 68)] = __float2bfloat16(alpha * d[m_iter][w][69];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 69)] = __float2bfloat16(alpha * d[m_iter][w][70];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 70)] = __float2bfloat16(alpha * d[m_iter][w][71];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 71)] = __float2bfloat16(alpha * d[m_iter][w][72];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 72)] = __float2bfloat16(alpha * d[m_iter][w][73];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 73)] = __float2bfloat16(alpha * d[m_iter][w][74];
-        s.C_epi[IDX_SMEM(row + row_tile_base_C, col +
+        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 1)] = __float2bfloat16(alpha * d[m_iter][w][1]);
+        s.C_epi[IDX_SMEM(row + 8 + row_tile_base_C, col)] = __float2bfloat16(alpha * d[m_iter][w][2]);
+        s.C_epi[IDX_SMEM(row + 8 + row_tile_base_C, col + 1)] = __float2bfloat16(alpha * d[m_iter][w][3]);
+        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 8)] = __float2bfloat16(alpha * d[m_iter][w][4]);
+        s.C_epi[IDX_SMEM(row + row_tile_base_C, col + 9)] = __float2bfloat16(alpha * d[m_iter][w][5]);
+        s.C_epi[IDX_SMEM(row + 8 + row_tile_base_C, col + 8)] = __float2bfloat16(alpha * d[m_iter][w][6]);
+        s.C_epi[IDX_SMEM(row + 8 + row_tile_base_C, col + 9)] = __float2bfloat16(alpha * d[m_iter][w][7]);
+    }
+}
+__syncthreads();
 
 // Phase 2: coalesced write to GMEM (alpha*D + beta*C)
 int row4_in_group = lane * 4;
@@ -2315,13 +2282,15 @@ int group_base_row = consumer_warp_group_idx * rows_per_consumer_warp_group;
 if (row4_in_group < rows_per_consumer_warp_group) {
     int r0 = group_base_row + row4_in_group;
     for (int c = warp; c < TILE_SIZE_N; c += 4) {
-        block_C[IDX_GMEM(r0 + 0, c)] = __float2bfloat16(_bfloat162float(s.C_epi[IDX_SMEM(r0 + 0, c) + 1, c) + 1, c) + 1);
-        block_C[IDX_GMEM(r0 + 1, c)] = __float2bfloat16(_bfloat162float(s.C_epi[IDX_SMEM(r0 + 1, c) + 1, c) + 1, c) + 1);
-        block_C[IDX_GMEM(r0 + 2, c)] = __float2bfloat16(_bfloat162float(s.C_epi[IDX_SMEM(r0 + 2, c) + 1, c) + 1, c) + 1);
-        block_C[IDX_GMEM(r0 + 3, c)] = __float2bfloat16(_bfloat162float(s.C_epi[IDX_SMEM(r0 + 3, c) + 1, c) + 1, c) + 1);
+        block_C[IDX_GMEM(r0 + 0, c)] = __float2bfloat16(__bfloat162float(s.C_epi[IDX_SMEM(r0 + 0, c)]) + beta * __bfloat162float(block_C[IDX_GMEM(r0 + 0, c)]));
+        block_C[IDX_GMEM(r0 + 1, c)] = __float2bfloat16(__bfloat162float(s.C_epi[IDX_SMEM(r0 + 1, c)]) + beta * __bfloat162float(block_C[IDX_GMEM(r0 + 1, c)]));
+        block_C[IDX_GMEM(r0 + 2, c)] = __float2bfloat16(__bfloat162float(s.C_epi[IDX_SMEM(r0 + 2, c)]) + beta * __bfloat162float(block_C[IDX_GMEM(r0 + 2, c)]));
+        block_C[IDX_GMEM(r0 + 3, c)] = __float2bfloat16(__bfloat162float(s.C_epi[IDX_SMEM(r0 + 3, c)]) + beta * __bfloat162float(block_C[IDX_GMEM(r0 + 3, c)]));
     }
-    #十万def IDX_GMEM
-    #十万def IDX_SMEM
+}
+#undef IDX_GMEM
+#undef IDX_SMEM
+```
 
 Profiling this kernel shows a clear improvement. Tensor core activity increases by nearly 32%, L1/TEX, L2, and DRAM throughput all rise, kernel runtime decreases, and overall throughput improves. The global memory load and store uncoalesced access warnings are also eliminated. Comparison here is to the initial pipelining.
 
