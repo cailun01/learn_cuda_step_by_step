@@ -1268,15 +1268,12 @@ Compare that to our CUDA cores-only warp tiling kernel:
 
 ```cpp
 float out = fixed_temp * reg_k[...]; // multiplication
-```
-
 thread_results[out_idx] += out; // addition (accumulation)
+```
 
 We did only 1 MAC per instruction (FMA). To complete the same work, the CUDA Cores would need to execute 65,536 FMA instructions. In WGMMA, one warp group (128 threads), one WGMMA instruction performs all 65,536 MACs.
 
-Let's step back for a moment as we introduced two new concepts the WGMMA and warpgroup. These concepts are unique to the Hopper architecture and did not exist on earlier GPUs. To understand why they matter, and why we will rely on WGMMA in this kernel, it helps to look
-
-briefly at how tensor cores were programmed before Hopper and how the programming model evolved to this point.
+Let's step back for a moment as we introduced two new concepts the WGMMA and warpgroup. These concepts are unique to the Hopper architecture and did not exist on earlier GPUs. To understand why they matter, and why we will rely on WGMMA in this kernel, it helps to look briefly at how tensor cores were programmed before Hopper and how the programming model evolved to this point.
 
 Before Hopper, the usual way to program tensor cores was through the WMMA API (Warp Matrix Multiply Accumulate). This interface was introduced with Volta and carried through Turing and Ampere as nvcuda::wmma. It provided a high level abstraction to utilise tensor cores, and the API handled most of the internal details.
 
@@ -1292,11 +1289,11 @@ On the H100, TMA solves the data bottleneck by acting as a dedicated, parallel c
 
 - Bulk Loading: It moves entire 2D tiles (blocks of A and B) from GMEM to SMEM using just a single hardware command.
 
-Asynchronous Transfer: Crucially, the transfer runs in the background. This allows the Tensor Cores to work through current data while the TMA is already fetching the next 2D tiles for the next iteration.
+- Asynchronous Transfer: Crucially, the transfer runs in the background. This allows the Tensor Cores to work through current data while the TMA is already fetching the next 2D tiles for the next iteration.
 
 The "bulk loading" part hides a lot of complexity that used to be our problem as programmers. In our previous kernels, we had to write tedious code to tell each thread exactly which element(s) to grab. Now, manual indexing is offloaded to the hardware. We no longer have to micromanage threads to load specific elements from GMEM to SMEM.
 
-Additionally, we won't need to manually handle padding to avoid SMEM Bank Conflicts like we did before. The hardware automatically applies what's known as Swizzling. This layout is complex to code by hand, so fortunately, NVIDIA implemented these patterns directly into the TMA. All we need to know is that bank conflicts are essentially handled for us "for free". For more details on the "how" behind the swizzling patterns,  $ \underline{\text{Aleksa's post}} $ goes into great depth. Here is the figure he used to showcase what a swizzled copy into SMEM looks like at a high level:
+Additionally, we won't need to manually handle padding to avoid SMEM Bank Conflicts like we did before. The hardware automatically applies what's known as Swizzling. This layout is complex to code by hand, so fortunately, NVIDIA implemented these patterns directly into the TMA. All we need to know is that bank conflicts are essentially handled for us "for free". For more details on the "how" behind the swizzling patterns, [Aleksa's post](https://www.aleksagordic.com/blog/matmul#cpt4) goes into great depth. Here is the figure he used to showcase what a swizzled copy into SMEM looks like at a high level:
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//8f1d8528-11b5-4144-8e33-d7fff73a82a8/markdown_0/imgs/img_in_image_box_115_608_1083_1292.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A13%3A56Z%2F-1%2F%2Fe7e6402b2d8136cd5b17054849bc3b66587e9df02976ec0fdd4035db23192c57" alt="Image" width="81%" /></div>
 
@@ -1388,7 +1385,13 @@ The format of the matrix descriptor is described in the  $ \underline{\text{docs
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Bit-field</td><td style='text-align: center; word-wrap: break-word;'>Size in bits</td><td style='text-align: center; word-wrap: break-word;'>Description</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>13-0</td><td style='text-align: center; word-wrap: break-word;'>14</td><td style='text-align: center; word-wrap: break-word;'>matrix-descriptor-encode(Matrix start address)</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>29-16</td><td style='text-align: center; word-wrap: break-word;'>14</td><td style='text-align: center; word-wrap: break-word;'>matrix-descriptor-encode (Leading dimension byte offset)</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>45-32</td><td style='text-align: center; word-wrap: break-word;'>14</td><td style='text-align: center; word-wrap: break-word;'>matrix-descriptor-encode (Stride dimension byte offset)</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>51-49</td><td style='text-align: center; word-wrap: break-word;'>3</td><td style='text-align: center; word-wrap: break-word;'>Matrix base offset. This is valid for all swizzling modes except the no-swizzle mode.</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>63-62</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>Specifies the swizzling mode to be used:- 0: No swizzle- 1: 128-Byte swizzle- 2: 64-Byte swizzle- 3: 32-Byte swizzle</td></tr></table>
+| Bit-field | Size in bits | Description |
+| --- | --- | --- |
+| 13-0 | 14 | matrix-descriptor-encode(Matrix start address) |
+| 29-16 | 14 | matrix-descriptor-encode (Leading dimension byte offset) |
+| 45-32 | 14 | matrix-descriptor-encode (Stride dimension byte offset) |
+| 51-49 | 3 | Matrix base offset. This is valid for all swizzling modes except the no-swizzle mode. |
+| 63-62 | 2 | Specifies the swizzling mode to be used: 0: No swizzle; 1: 128-Byte swizzle; 2: 64-Byte swizzle; 3: 32-Byte swizzle |
 
 Originally, addresses are byte addresses. For example, an address at 16384 bytes corresponds to 0x4000 in hexadecimal. If the descriptor were to store raw byte addresses directly, it would very quickly run out of bits and severely limit the addressable range.
 
@@ -1398,51 +1401,7 @@ So rather than storing byte addresses, the descriptor stores addresses in units 
 
 A conceptual example of how this encoding happens looks like this:
 
-I omit the leading zeros that would complete the full 64-bit value. Although the encoder operates on a uint64_t, the examples remain conceptually correct.
-
-Address (hex) Binary
-0x0000
-0x0001
-0x0002
-0x0003
-
-Eg. 1 matrix_descriptor_encode(0x0011)
-
-1. Apply the mask ((x) & 0x3FFFF)
-bitwise AND (&)
-0x0001 (x) = 0000 0000 0001 0001
-0x3FFFF (Mask) = 0000 0011 1111 1111 1111 1111
-
-16th byte 0x000F
-0x0010
-0x0011
-
-32nd byte 0x001F
-0x0020
-0x0021
-0x0022
-
-48th byte 0x002F
-0x0001
-
-2. Shift by 4 bits >> 0x4
-0000 0000 0001 0001
-Drop the lowest 4 bits
-0000 0000 0000 0001
-
-Eg. 2 matrix_descriptor_encode(0xABCDEF)
-1. Apply the mask ((x) & 0x3FFFF)
-bitwise AND (&)
-0xABCDEF (x) = 1010 1011 1100 1101 1110 1111
-0x3FFFF (Mask) = 0000 0011 1111 1111 1111 1111
-
-0000 0011 1100 1101 1110 1111
-Everything above bit 17 is forced to zero.
-
-2. Shift by 4 bits >> 0x4
-0000 0011 1100 1101 1110 1111
-Drop the lowest 4 bits
-0000 0000 0011 1100 1101 1110 1110
+![](../../imgs/worklog_optimising_gemm_h100/excalidraw-52.svg)
 
 The encoding logic and descriptor construction must run on the device, since WGMMA matrix descriptors are built inside the kernel. We construct the matrix descriptor in the `make_smem_descriptor` function.
 
