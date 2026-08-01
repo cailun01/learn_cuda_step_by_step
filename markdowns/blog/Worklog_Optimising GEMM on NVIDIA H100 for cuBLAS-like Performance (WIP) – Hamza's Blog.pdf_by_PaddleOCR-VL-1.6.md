@@ -110,7 +110,7 @@ H100 Full GPU with 144 SMs
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//aafc1cf3-39ff-4028-9106-1e685f5b873b/markdown_0/imgs/img_in_image_box_91_242_1099_681.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A13%3A54Z%2F-1%2F%2F76e340ba035590069492a7a278892b5912829ad434d50e7b52e5bb26bc5a00ac" alt="Image" width="84%" /></div>
 
 
-#### Kernel 1: Naive
+## Kernel 1: Naive
 
 In the CUDA programming model, computation is organised in a two level hierarchy. Each invocation of a CUDA kernel creates a new grid, which consists of multiple blocks. Inside each block there can be up to 1024 threads in total, regardless of whether the threads are arranged in 1D, 2D, or 3D. That is, the product blockDim.x * blockDim.y * blockDim.z <= 1024. All threads in a grid execute the same kernel function, and they rely on thread indices to distinguish themselves and to identify the appropriate portion of the data to process $ ^{7} $. Kernels are written from the perspective of a single thread, following the SIMT (Single Instruction, Multiple Threads) execution model. Hence, CUDA programming is an instance of the SPMD (Single Program, Multiple Data) paradigm.
 
@@ -162,7 +162,7 @@ Each SM groups threads in a thread block into warps, which are sets of 32 thread
 
 The code for this kernel looks like this:
 
-```cuda
+```cpp
 template <const uint BLOCK_SIZE>
 __global__ void sgemm_coalesced(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C,
     int M, int N, int K, float alpha, float beta) {
@@ -182,7 +182,7 @@ __global__ void sgemm_coalesced(const float* __restrict__ A, const float* __rest
 
 The remapping I mentioned happens here. If we had launched the block as two dimensional, we would simply use threadIdx.x and threadIdx.y directly, rather than computing them through threadIdx.x % BLOCK_SIZE and threadIdx.x / BLOCK_SIZE respectively. $ ^{8} $ I like to visualise this remapping as if I was given a seat number in a cinema without being told which row or seat. Suppose each row has six seats and I am given seat number 7. Since my drawing uses 1 based numbering, I first subtract one to convert to a zero based system: `6 = 7 - 1`. Dividing by the number of seats per row gives the row index: `6 / 6 = 1`, which corresponds to row 2 in 1 based indexing. The remainder tells me the seat within that row: `6 % 6 = 0`, which becomes seat 1 in 1 based indexing. So seat 7 is the first seat of the second row. Dividing by the number of seats per row tells us how many complete rows we skip, and the remainder gives the seat position within that row.
 
-```cuda
+```cpp
 uint row = blockIdx.y * BLOCK_SIZE + (threadIdx.x / BLOCK_SIZE);
 uint column = blockIdx.x * BLOCK_SIZE + (threadIdx.x % BLOCK_SIZE);
 ```
@@ -210,7 +210,7 @@ Let us analyse the global memory access pattern for this coalesced kernel vs wha
 
 Running this kernel we get a throughput of 4.2 TFLOP/s, which comes out to about 8.2% relative to the FP32 cuBLAS kernel performance. We are still very far from what the hardware can theoretically deliver, often referred to as the Speed of Light (SoL) $ ^{9} $. Speed of Light refers to the theoretical upper bound on compute throughput that a GPU can deliver based purely on physics and chip design. For tensor core workloads this ceiling is given by: `perf = freq_clk_max * num_tc * flop_per_tc_per_clk` (989 TFLOP/s for Peak BF16 Tensor Core, 66.9 TFLOP/s for peak FP32 on H100 SXM5). Although this number is usually presented as a fixed value, in practice it is not constant at all. It moves with the actual clock frequency the GPU can sustain, which itself changes under power and thermal limits. As a GPU approaches its power cap, the voltage regulator lowers the voltage, the clock speed drops, and the effective SoL falls with it. This behaviour is known as power throttling. Horace He explored this beautifully using a simple matmul benchmark. A large matmul in PyTorch produced about 258 TFLOPs, while the same operation inside the CUTLASS profiler showed around 288 TFLOPs, a 10-11% improvement. It looked like a genuine kernel level speedup. But when the CUTLASS kernel was bound from Python and run with the same inputs, the gain disappeared. The only difference was that the CUTLASS profiler initialises tensors with integers, while PyTorch uses random numbers. The reason this matters is rooted in how power is consumed on the chip. Static power keeps transistors on, while dynamic power is spent every time a transistor flips state. Random numbers cause chaotic bit flips across billions of transistors, which increases dynamic power and triggers throttling. Predictable values such as zeros or simple integer patterns flip far fewer bits, keep dynamic power low, and allow the GPU to hold higher clocks. In other words, kernels appear “faster” simply because the hardware is less electrically stressed, not because the code is more efficient. This is why real kernels rarely reach the advertised peak TFLOP/s. The theoretical SoL assumes maximum clock frequency, but actual workloads constantly push into power and thermal constraints. The true ceiling shifts with voltage, clock speed, temperature, and even the randomness of your input data. This is expected because we are still early on, and one of the most obvious bottlenecks is the fact that every iteration forces us to reach out to global memory. As mentioned earlier, accessing GMEM costs roughly 500 cycles, while accessing shared memory (SMEM) costs around 20 to 30 cycles. In the next kernel, we will improve performance by letting threads cooperatively load values from GMEM into SMEM before performing any computation. Once the tile is in SMEM, threads can fetch their operands from there instead of repeatedly going to GMEM. This speeds things up considerably and helps us move closer to higher throughput.
 
-### Kernel 2: Shared Memory Tiling
+## Kernel 2: Shared Memory Tiling
 
 The logic behind this kernel will be as follows. We will allocate shared memory spaces for loading tiles from A and B, called  $ \text{sharedA} $ and  $ \text{sharedB} $ respectively. The number of elements in each tile will be  $ \text{TILE\_SIZE} $ *  $ \text{TILE\_SIZE} $, which matches the number of threads in each block when we launch the grid with  $ \text{dim3} $  $ \text{blockDim}(32 \times 32) $. This means that, just like before, each thread is responsible for computing a single element of the output. In addition to that, each thread will load two values per tile iteration, one from A and one from B, into shared memory.
 
@@ -226,7 +226,7 @@ grid dimension = ceil(4, 2), ceil(4, 2)
 
 ##### Step 1
 
-```cuda
+```cpp
 // Identify the tile of C this thread block is responsible for (We assume tiles are same size as block)
 
 const uint block_row = blockIdx.y;
@@ -246,7 +246,7 @@ block_row = 1 block_column = 1 ty = 1 tx = 1
 
 B pointer moves to index 2 -> Move to column 2 of B (B[0][2])
 
-```cuda
+```cpp
 C += (block_row * TILE_SIZE * K) + (block_column * TILE_SIZE);
 ```
 
@@ -265,7 +265,7 @@ C pointer moves to index 10 -> Top left of the output tile
 
 <table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>threadIdx.x</td><td style='text-align: center; word-wrap: break-word;'>ty</td><td style='text-align: center; word-wrap: break-word;'>tx</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>0</td><td style='text-align: center; word-wrap: break-word;'>0</td><td style='text-align: center; word-wrap: break-word;'>0</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>0</td><td style='text-align: center; word-wrap: break-word;'>1</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>0</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>3</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>1</td></tr></table>
 
-```cuda
+```cpp
 for (int t = 0; t < num_tiles; t++)
 ```
 
@@ -286,7 +286,7 @@ Iteration: t = 0
 <div style="text-align: center;"><div style="text-align: center;">Step 3: Loop over the TILE_SIZE (Shared dim)</div> </div>
 
 
-```cuda
+```cpp
 for (int i = 0; i < TILE_SIZE; i++) {
     cumulative_sum += sharedA[ty * TILE_SIZE + i] * sharedB[i * TILE_SIZE + tx];
 }
@@ -313,7 +313,7 @@ Putting the logic together and applying it to our actual launch configuration, t
 
 The full code looks like this:
 
-```cuda
+```cpp
 template <const uint TILE_SIZE>
 __global__ void sgemm_tiled_shared(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C,
     int M, int N, int K, float alpha, float beta) {
@@ -404,7 +404,7 @@ I therefore, in our next kernel, instead of letting each thread compute the resu
 
 accumulate several results in its own registers and only once the computation is complete will it store the final values back from registers into C.
 
-### Kernel 3: 1D Register Tiling
+## Kernel 3: 1D Register Tiling
 
 Write up in progress. All code for kernels are available on GitHub.
 
@@ -413,7 +413,7 @@ Write up in progress. All code for kernels are available on GitHub.
 
 ##### Step 1
 
-```cuda
+```cpp
 // Allocate shared memory
 
 __shared__ float sharedA[TILE_SIZE_M * TILE_SIZE_N]; 512 (elements)
@@ -448,7 +448,7 @@ Though our tiles now have different shapes compared to before, we simply need se
 
 Across all iterations and accumulations each thread will have its own slice of the output which it will store back in C
 
-### Kernel 4: 2D Register Tiling
+## Kernel 4: 2D Register Tiling
 
 To squeeze in a little more arithmetic intensity in our kernel we now let each thread compute more than a single output element. As illustrated below, the idea is that a thread block covers a
 
@@ -493,7 +493,7 @@ Now lets look at the calculation part (dummy example)
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//e58a1f92-8cc5-4c3d-8e89-eabf125241b3/markdown_1/imgs/img_in_image_box_623_660_1089_1060.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A16%3A04Z%2F-1%2F%2Fe94af97d41500ca41b4d8e37a92c3abfd5efdfa1dc11a745c1c28ab851363279" alt="Image" width="39%" /></div>
 
 
-```cuda
+```cpp
 template <const uint TILE_SIZE_M, const uint TILE_SIZE_N, const uint TILE_SIZE_K, const uint ROWS_PER_THREAD>
 __global__ void sgemm_1D_registertiling(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C,
     int M, int N, int K, float alpha, float beta) {
@@ -608,7 +608,7 @@ This kernel is L1-bound or SMEM-bound. It is not compute-bound, and it is certai
 
 Despite the limitations, we still land a  $ 1.40\times $ gain over the previous kernel: 19.1 TFLOPs versus 12.2 TFLOPs, pushing us up to 36.8% of cuBLAS.
 
-### Kernel 5: Vectorised 2D Register Tiling
+## Kernel 5: Vectorised 2D Register Tiling
 
 Up until now, in all our previous kernels we issued one load instruction per scalar. It is slightly confusing because the coalescing we optimised for might suggest that we are not really doing one load per scalar. The missing detail is that there is an important distinction between:
 
@@ -620,18 +620,18 @@ Coalescing only helps with the first point. It allows the hardware to merge the 
 
 To confirm this, inspecting the SASS of the previous kernel, specifically the parts where we load from GMEM to SMEM, we do in fact find that every loop iteration generates a separate instruction issue per thread. While we know the accesses to B for example are coalesced, which achieves its purpose at the memory controller level, the hardware still requires four separate instruction issues per thread $ ^{11} $. Now, extrapolate this across the whole warp: every time the kernel cycles through this section, the warp scheduler must issue a total of 32 threads * 4 loads/thread = 128 separate load instructions. Even though the memory controller may merge all those 128 scalar requests into a handful of large, efficient memory transactions, the pipeline bottleneck remains at the frontend. The warp scheduler is overworked, and the load/store pipeline is saturated with repetitive requests, starving the actual compute units of valuable clock cycles.
 
-```cuda
+```cpp
 for (int t = 0; t < num_tiles; t++) {
     for (int load_offset = 0; load_offset < TILE_SIZE_M; load_offset += strideA) {
 ```
         sharedA[(smem_ty_A + load_offset) * TILE_SIZE_N + smem_tx_A] =
-```cuda
+```cpp
         A[(smem_ty_A + load_offset) * N + smem_tx_A];
     }
     for (int load_offset = 0; load_offset < TILE_SIZE_N; load_offset += strideB) {
 ```
         sharedB[(smem_ty_B + load_offset) * TILE_SIZE_K + smem_tx_B] =
-```cuda
+```cpp
         B[(smem_ty_B + load_offset) * K + smem_tx_B];
     }
 }
@@ -676,7 +676,7 @@ Please note that this diagram is only a rough sketch. I have drawn the grid as  
 
 ### GMEM loading A  $ \rightarrow $ sharedA
 
-```cuda
+```cpp
 // Map each thread to one 4-float chunk that it will load.
 
 const uint smem_ty_A = threadIdx.x / (TILE_SIZE_N / 4); // --> 0, ..., 127
@@ -711,7 +711,7 @@ smem_tx_A runs from 0  $ \rightarrow $ 1
 <div style="text-align: center;"><div style="text-align: center;">Now let's inspect the SASS for this kernel, compare it with the previous version, and then look at what the profiler tells us.</div> </div>
 
 
-```cuda
+```cpp
 for (int t = 0; t < num_tiles; t++) {
     float4 tempA = reinterpret_cast<const float4 *>(&A[smem_ty_A * N + smem_tx_A * 4])[0];
     float4 tempB = reinterpret_cast<const float4 *>(&B[smem_ty_B * K + smem_tx_B * 4])[0];
@@ -794,7 +794,7 @@ Now, when a warp of 32 threads issues a shared memory access:
 
 Let us start with the store conflicts. In our code the  $ \approx 2.6 $ conflicts on stores show up when we populate sharedA with the transposed tile.
 
-```cuda
+```cpp
 // Populate smem using vector loads
 float4 tempA = reinterpret_cast<const float4*>(&A[smem_ty_A * N + smem_tx_A*4])[0]; // [0] dereferen
 
@@ -817,7 +817,7 @@ The bank effectively depends only on the  $ \underline{\text{smem_ty_A}} $ value
 
 One common trick to avoid this class of conflict when the leading stride is a multiple of 32 words is  $ \underline{\text{padding}} $.
 
-```cuda
+```cpp
 // Allocate shared memory. Use padded Leading strides that keep float4 alignment
 constexpr uint STRIDE_A = (TILE_SIZE_M % 32u == 0u) ? (TILE_SIZE_M + 4u) : TILE_SIZE_M;
 constexpr uint STRIDE_B = (TILE_SIZE_K % 32u == 0u) ? (TILE_SIZE_K + 4u) : TILE_SIZE_K;
@@ -837,7 +837,7 @@ ty and tx refer to smem_ty_A and smem_tx_A respectively. I am just using the sho
 
 Now we still have the actually bigger conflict which is the five-way bank conflict for the loads. The conflict mainly happens when loading from  $ \underline{\text{sharedB}} $, particularly at:
 
-```cuda
+```cpp
 for (int col = 0; col < COLS_PER_THREAD; col += 4) {
     uint global_smem_col_idx = tx * COLS_PER_THREAD + col;
     float4 temp_shared_B =
@@ -869,7 +869,7 @@ The important bit here is that padding does not fix this load conflict. Padding 
 
 The final code for our padded vectorised 2D register tiling kernel looks like this:
 
-```cuda
+```cpp
 template <const uint TILE_SIZE_M, const uint TILE_SIZE_N, const uint TILE_SIZE_K, const uint ROWS_PER_THREAD, const uint COLS_PER_THREAD>
 __global__ void sgemm_vectorised(const float *__restrict__ A, const float *__restrict__ B, float *__restrict__ C,
                                  int M, int N, int K, float alpha, float beta)
@@ -980,7 +980,7 @@ __global__ void sgemm_vectorised(const float *__restrict__ A, const float *__res
 }
 ```
 
-### Kernel 6: Warp Tiling
+## Kernel 6: Warp Tiling
 
 So far we exploited two levels of parallelism.
 
@@ -992,7 +992,7 @@ For this kernel, we will introduce a new level of tiling between block tiling an
 
 Warp tiling sits between block tiling and thread tiling in the optimisation hierarchy. Instead of having all threads in a block cooperatively work on one large tile, we partition that tile into smaller sub-tiles, each assigned to a warp. This turns the warp into the middle-level unit of computation. The block still covers a  $ 128 \times 128 $ patch of C, but we split it into four  $ 64 \times 64 $ sub-tiles. Two warps along M by two warps along K which give us four warps per block.
 
-```cuda
+```cpp
 TILE_SIZE_M = 128
 TILE_SIZE_N = 16
 TILE_SIZE_K = 128
@@ -1020,7 +1020,7 @@ I will start by showing the high-level structure of the kernel, illustrating how
 
 let's look exclusively at Warp 0. It has 32 threads (Lanes 0-31) and a  $ 64 \times 64 $ area to calculate.
 
-```cuda
+```cpp
 constexpr uint WARP_STEPS_M = (WARP_TILE_M * WARP_TILE_K) / (WARPSIZE * ROWS_PER_THREAD * COLS_PER_THREAD * WARP_STEPS_K); (64 * 64) / (32 * 8 * 4 * 4) = 1
 
 // Warp subtile is WARP_SUB_M × WARP_SUB_K
@@ -1035,7 +1035,7 @@ So this warp will process its  $ 64 \times 64 $ region as, 4 sub tiles of size  
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//f2526241-c303-41b5-a6dc-4db901455b5a/markdown_3/imgs/img_in_image_box_617_370_1062_721.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A32%3A52Z%2F-1%2F%2F1e51d59b9576dc8e66b8ab49d6308e78ce6fb110fa437a3a7adf8800a625400c" alt="Image" width="37%" /></div>
 
 
-```cuda
+```cpp
 // Identify the thread position within the warp tile uint lane = threadIdx.x % WARPSIZE; (0,...,31)
 
 const uint threads_per_subtile_row = WARP_SUB_K / COLS_PER_THREAD;
@@ -1125,7 +1125,7 @@ Again this is a speculation, Idk really if it makes a difference, but it seems p
 
 The main parts of the code that changed looks like this:
 
-```cuda
+```cpp
 // Iterate over the shared dimension of the SMEM tiles
 for (int i = 0; i < TILE_SIZE_N; i++)
 {
@@ -1136,7 +1136,7 @@ for (int i = 0; i < TILE_SIZE_N; i++)
 ```
         (warp_row * WARP_TILE_M) +
         (wSubRow * WARP_SUB_M) +
-```cuda
+```cpp
         (ty * ROWS_PER_THREAD);
 
     // Each thread loads ROWS_PER_THREAD into the register
@@ -1145,7 +1145,7 @@ for (int i = 0; i < TILE_SIZE_N; i++)
     {
 ```
         const float4 va =
-```cuda
+```cpp
         reinterpret_cast<const float4*>(&sharedA[i * STRIDE_A + base_row + row])[0];
 
         reg_m[wSubRow * ROWS_PER_THREAD + row + 0] = va.x;
@@ -1160,7 +1160,7 @@ for (int i = 0; i < TILE_SIZE_N; i++)
 ```
         (warp_col * WARP_TILE_K) +
         (wSubCol * WARP_SUB_K) +
-```cuda
+```cpp
         (tx * COLS_PER_THREAD);
 
         // Each thread loads COLS_PER_THREAD into the register x 4 times in our case since WARP_#program unroll
@@ -1168,7 +1168,7 @@ for (int i = 0; i < TILE_SIZE_N; i++)
         {
 ```
             const float4 vb =
-```cuda
+```cpp
             reinterpret_cast<const float4*>(&sharedB[i * STRIDE_B + col_base + col])[0];
 
             reg_k[wSubCol * COLS_PER_THREAD + col + 0] = vb.x;
@@ -1199,7 +1199,7 @@ for (int wSubRow = 0; wSubRow < WARP_STEPS_M; wSubRow++)
 ```
                     (wSubRow * ROWS_PER_THREAD + im) *
                     (WARP_STEPS_K * COLS_PER_THREAD) +
-```cuda
+```cpp
                     (wSubCol * COLS_PER_THREAD + ik);
 
                 thread_results[out_idx] += out;
@@ -1244,7 +1244,7 @@ So as a recap. In this warp-tiling kernel, padding mainly helped the store path 
 
 What still holds us back is elsewhere. Register pressure keeps achieved occupancy around ~18%, which shows up as “not selected” scheduler stalls. And we’re still broadly compute-bound (FMA busy in the high-60s) with memory ~52%, so squeezing a few extra GB/s won’t move the needle as much as overlapping copies with compute or trimming registers to buy another resident warp.
 
-#### Kernel 7: Tensor Cores (Async TMA + WGMMA)
+## Kernel 7: Tensor Cores (Async TMA + WGMMA)
 
 Important Note: Starting from this kernel I am flipping dims making A = MxK and B = KxN. The reason for that is later tensor core instructions expect matrices to be in that format. The logic in all previous kernels remains the same as just a naming convention. In future iterations, I will change all code and diagrams above for consistency.
 
@@ -1266,7 +1266,7 @@ The Warp Group Matrix Multiply and Accumulate (WGMMA) instruction, which we will
 
 Compare that to our CUDA cores-only warp tiling kernel:
 
-```cuda
+```cpp
 float out = fixed_temp * reg_k[...]; // multiplication
 ```
 
@@ -1327,7 +1327,7 @@ The process looks like this:
 
 In the following code snippet, we perform these steps as follows:
 
-```cuda
+```cpp
 template <const uint BlockMajorSize, const uint BlockMinorSize>
 __host__ static inline CUtensorMap *
 create_and_allocate_tensor_map(bf16 *tensor_ptr, uint blocks_height, uint blocks_width) {
@@ -1338,25 +1338,22 @@ create_and_allocate_tensor_map(bf16 *tensor_ptr, uint blocks_height, uint blocks
     // resources.add_device_ptr(tensor_map);
     // Create on host
     CUtensorMap tensor_map_host;
-```
     create_tensor_map<BlockMajorSize, BlockMinorSize>(&tensor_map_host, tensor_ptr, blocks_height, b
         // Copy descriptor to device
     CUDA_CHECK(cudaMemcpy(tensor_map, &tensor_map_host, sizeof(CUtensorMap)), cudaMemcpyHostToDevice)
-```cuda
     return tensor_map;
 }
 ```
 
 And the function which encodes the tensor's metadata and actually creates the tensor map looks like this:
 
-```cuda
+```cpp
 template <const uint BlockMajorSize, const uint BlockMinorSize>
-void create_tensor_map(CUtensorMap *tensor_map, bf16 *tensor_ptr, uint blocks_height, uint blocks_width,
+void create_tensor_map(CUtensorMap *tensor_map, bf16 *tensor_ptr, uint blocks_height, uint blocks_width) {
 // Starting address of memory region described by tensor (casting to void
 // as the tensor map descriptor is type-agnostic.)
-```
+
 void *gmem_address = static_cast<void *>(tensor_ptr);
-```cuda
 uint num_tiles_major = blocks_height;
 uint num_tiles_minor = blocks_width;
 // full size of the tensor in global memory (API expects the 5D supported
@@ -1364,33 +1361,27 @@ uint num_tiles_minor = blocks_width;
 uint64_t global_dim[5] = {
     static_cast<uint64_t>(BlockMinorSize * num_tiles_minor),
     static_cast<uint64_t>(BlockMajorSize * num_tiles_major),
-```
     1, 1, 1};
-```cuda
 // Define the tensor strides (in bytes) along each of the tensor ranks (5 - 1)
 uint64_t global_strides[5] = {
     sizeof(bf16),
     sizeof(bf16) * BlockMinorSize * num_tiles_minor,
-```
     0, 0, 0};
-```cuda
 // Define the shape of the "box_size" -> the tile shapes a TMA ops will load
 uint32_t box_dim[5] = {
     static_cast<uint32_t>(BlockMinorSize),
     static_cast<uint32_t>(BlockMajorSize),
-```
     1, 1, 1};
-```cuda
+
 uint32_t elem_strides[5] = {1, 1, 1, 1, 1};
 // Create tensor map
-```
 CU_CHECK(cuTensorMapEncodeTiled(
     tensor_map, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, gmem_address,
     global_dim, global_strides + 1, box_dim, elem_strides,
     CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
     CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
 }
-
+```
 Next, let's talk about the WGMMA instructions. WGMMA instructions don't directly use raw byte addresses the way normal loads and stores do, as we did in all previous kernels. Instead, they take a packed 64-bit matrix descriptor that tells the hardware where the matrix lives in shared memory and how it is laid out.
 
 The format of the matrix descriptor is described in the  $ \underline{\text{docs}} $ as follows:
@@ -1453,11 +1444,9 @@ Everything above bit 17 is forced to zero.
 Drop the lowest 4 bits
 0000 0000 0011 1100 1101 1110 1110
 
-The encoding logic and descriptor construction must run on the device, since WGMMA matrix descriptors are built inside the kernel. We construct the matrix descriptor in the make_smem_descriptor function.
+The encoding logic and descriptor construction must run on the device, since WGMMA matrix descriptors are built inside the kernel. We construct the matrix descriptor in the `make_smem_descriptor` function.
 
-We also will first need to convert the generic pointer bf16* into a shared-memory address using  $ \_\_cva\_generic\_to\_shared $ before encoding it. This step is subtle but essential. WGMMA is
-
-not a C++ abstraction, but a low-level hardware instruction that expects a SMEM byte address in a very specific format. A regular CUDA C++ pointer does not explicitly encode its address space (i.e. Global, Shared etc.), so we cannot directly use or encode it. Instead, we must first convert the pointer into a concrete SMEM address that the hardware understands, and only then compress and pack it into the matrix descriptor $ ^{20} $. The code for both functions look like this:
+We also will first need to convert the generic pointer `bf16*` into a shared-memory address using  `__cvta_generic_to_shared` before encoding it. This step is subtle but essential. WGMMA is not a C++ abstraction, but a low-level hardware instruction that expects a SMEM byte address in a very specific format. A regular CUDA C++ pointer does not explicitly encode its address space (i.e. Global, Shared etc.), so we cannot directly use or encode it. Instead, we must first convert the pointer into a concrete SMEM address that the hardware understands, and only then compress and pack it into the matrix descriptor $ ^{20} $. The code for both functions look like this:
 ```cpp
 __device__ static inline uint64_t matrix_descriptor_encode(uint64_t x) {
     return ((x) & 0x3FFFF) >> 4;
@@ -1479,7 +1468,9 @@ __device__ uint64_t make_smem_desc(bf16* ptr) {
     return desc;
 }
 ```
-In the make_smem_desc function, we first initialise an empty 64-bit descriptor that we will eventually return. We then fill this descriptor field by field according to the matrix descriptor layout above.
+In the `make_smem_desc`
+
+ function, we first initialise an empty 64-bit descriptor that we will eventually return. We then fill this descriptor field by field according to the matrix descriptor layout above.
 
 First, we encode the matrix start address and place it in bits [13:0] of the descriptor. This represents the base address of the matrix in shared memory, encoded in units of 16 bytes. Next, we encode the leading dimension byte offset and place it in bits [29:16]. This describes how far (in bytes) the hardware must move to advance along the leading dimension of the matrix.
 
@@ -1495,11 +1486,11 @@ The stride dimension byte offset is defined differently for transposed and non-t
 
 Conceptually, this field answers the question:
 
-“How far (in bytes) do we move to go from columns 0–7 to columns 8–15 (along the K dimension)?”
+*“How far (in bytes) do we move to go from columns 0–7 to columns 8–15 (along the K dimension)?”*
 
 We haven’t introduced our exact tile shapes yet, but spoiler alert:  $ \underline{\text{sharedA}} $ will be a  $ 64 \times 64 $ matrix. Each column contains 64 bf16 elements, and each bf16 is 2 bytes, so a single column is 128 bytes wide. To jump 8 columns along K, we therefore need:  $ 8 \times 128 $ bytes = 1024 bytes. So we encode the stride dimension byte offset as 1024.
 
-Finally, the last field specifies the swizzling mode, stored in bits [63:62]. Since we are using 128-byte swizzling, we set this field to 1. This field does not go through the encoding function, as it is a fixed enumerated value rather than a byte offset.
+Finally, the last field specifies the swizzling mode, stored in bits `[63:62]`. Since we are using 128-byte swizzling, we set this field to 1. This field does not go through the encoding function, as it is a fixed enumerated value rather than a byte offset.
 
 #### Kernel Structure
 
@@ -1515,176 +1506,16 @@ Before looking at any code for the kernel I would like to start first by laying 
 
 4. This repeats until all k tiles have been processed, with results accumulated in registers.
 
-5. At the end, each thread stores its register fragment back to global memory, producing the final output tile in C
+5. At the end, each thread stores its register fragment back to global memory, producing the final output tile in `C`
 
-Notice I flipped the indices for A from  $ (M \times N) $ to  $ (M \times K) $, and for B from  $ (N \times K) $ to  $ (K \times N) $, to align with the expectations of tensor core instructions.
+![](../../imgs/worklog_optimising_gemm_h100/excalidraw-53.svg)
 
- $$ M_{1},N_{1},K=8192 $$ 
-
-```cuda
-TILE_SIZE_M = 64
-
-TILE_SIZE_N = 64
-
-TILE_SIZE_K = 64
-
-WGMMA_M = 64
-
-WGMMA_N = 64
-
-WGMMA_K = 16
-```
-
-NUM_THREADS = 128
-
-A and B are no longer raw pointers used by threads.
-
-They are accessed through tensor maps, and tiles are moved into shared memory by TMA.
-
-The view here is the "logical view". In the "physical memory view", A is row-major but B is column-major.
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_126_843_251_990.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A36%3A57Z%2F-1%2F%2F6f08aa1615a7b99a84b14a998601ca85a6e8c579807946312085fa0f6edb8727" alt="Image" width="10%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_128_1032_257_1167.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A00Z%2F-1%2F%2Fb6e147f84ed901cd0b307f16a6fee47e6d80bef8bd0fbe6aeaf6e716bfbfa63d" alt="Image" width="10%" /></div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">Physical View</div> </div>
-
-
-As a result, when we access SB[0], SB[16], SB[32], and SB[48], we are moving the pointer by 16 elements in the physical memory layout, but this corresponds to moving 16 elements down along the K dimension in the logical view of matrix B.
-
-We do 4 tensor core MMAs, one during each step, and accumulate into the same tile.
-
-We issue them sequentially in the code, but they execute asynchronously on the
-
-② Shared Memory View
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_345_168_908_674.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A00Z%2F-1%2F%2F450e4b3d48d7b413b5036c3305b50b5a92f63c81201d03d207b14e16103e66e7" alt="Image" width="47%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_596_707_805_920.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A01Z%2F-1%2F%2F6dd415634ec1c29e935b0c2a568c54902a76102e05d90009d124e5dfe3c89bad" alt="Image" width="17%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_360_915_578_1126.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A02Z%2F-1%2F%2Fb4fbad5f9ae0c74a6416fab0034ec44f7e630d5e3afb055a01670acf501b9984" alt="Image" width="18%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_610_934_809_1120.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A02Z%2F-1%2F%2F0cdf0318ba9352ed7d4dd0eea69a86fa8c4f672c6e52825948081380ed02e1fb" alt="Image" width="16%" /></div>
-
-
-### 2.1
-
-```cuda
-wgmma64<1, 1, 1, 0, 0>(d,
-
-&sharedA[0],
-
-&sharedB[0]);
-```
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_364_1437_582_1632.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A03Z%2F-1%2F%2Ff326cc9a96a072ee004c971ed3d079e582c06e226db0eba610199148e17c6fcb" alt="Image" width="18%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//54c27880-a5d1-44b8-9224-9e926eff62b3/markdown_3/imgs/img_in_image_box_598_1230_810_1628.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A37%3A03Z%2F-1%2F%2F8434996adc8d2cdd33323e78aeaffbe402b6ab0b646808788d62c0b21cfafc4f" alt="Image" width="17%" /></div>
-
-
-##### hardware.
-
-Tell the hardware: "this war group is ready to start an MMA batch."
-
-2] Queue 4 MMAs
-
-Each wgmma64 instruction
-
-pushes one MMA operation
-
-into the warp group's queue.
-
-3] Commit the batch
-
-Tell the hardware: "I am done
-
-queuing MMAs for this warp
-
-group, start processing them."
-
-4] Wait for completion
-
-Do not move forward until all committed MMAs for this warp group have finished and the accumulator registers have been updated.
-
-```cuda
-wgmma64<1, 1, 1, 0, 0>(d,
-
-&sharedA[WGMMA_K],
-
-&sharedB[WGMMA_K]);
-```
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_368_52_577_80.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A50Z%2F-1%2F%2Fec71541df8515e22bcc2f9f9caa13188381b735d2e70efc26340f66d041f38a7" alt="Image" width="17%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_373_125_416_163.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A51Z%2F-1%2F%2F420838f71ee341216de81443b7e9841d3f262c0eeeedc61e35ee1b4ad8ddb8dc" alt="Image" width="3%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_607_147_809_358.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A53Z%2F-1%2F%2Ff378af67a84dff27fede32482a97c79c90a2ab64b6fb351f5d8d26e089fba190" alt="Image" width="16%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_371_352_583_561.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A55Z%2F-1%2F%2Fe51fc37fe404eb587c71d98e7eea477030c752e7b92a2bddbe373375bc85f249" alt="Image" width="17%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_619_372_810_557.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A56Z%2F-1%2F%2F178e69978504b80fb708b5a3b93069fa48a3ae56be297c1db32e2e2b7ce01260" alt="Image" width="16%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_374_607_414_643.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A58Z%2F-1%2F%2F78649caff4039a940fb6659b67387f87e81d29c52e317654b41a5eb3b01b00a7" alt="Image" width="3%" /></div>
-
-
-```cuda
-wgmma64<1, 1, 1, 0, 0>(
-
-&sharedA[2 * WGMMA_K],
-
-&sharedB[2 * WGMMA_K]);
-```
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_608_622_809_835.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A19%3A59Z%2F-1%2F%2F80d5f7565332ccec0683d485b78eb5945bc7e0a30c215f1e40b32c8d2ee12da5" alt="Image" width="16%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_372_832_584_1040.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A00Z%2F-1%2F%2F54f453890e3ed340f7072a653138fcbb58fa0372f368340e0225a8786f3bfdad" alt="Image" width="17%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_617_854_808_1041.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A02Z%2F-1%2F%2F8b31181058e7f0e8076aa407214865ce403bfe5791dab8379494e84c1027f25b" alt="Image" width="16%" /></div>
-
-
-```cuda
-wgmma64<1, 1, 1, 0, 0>(
-
-&sharedA[3 * WGMMA_K],
-
-&sharedB[3 * WGMMA_K]);
-```
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_609_1105_809_1317.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A03Z%2F-1%2F%2Ff36cc2ad673ae50c14ba5ad10c42f785afa8b9ff5ee2ae4f59708638c3fb808e" alt="Image" width="16%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_371_1315_583_1522.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A05Z%2F-1%2F%2Fb01fa898fe67751bff8fc482061be9565163581e5ba3ed1eb5919fc0b4abd85a" alt="Image" width="17%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_620_1331_813_1517.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A06Z%2F-1%2F%2F8e829651f05543dadcad082c90bb9f004f3dc4fce741fe2f2aaeaf5934e4465f" alt="Image" width="16%" /></div>
-
-
-During each step, we accumulate an outer product, producing the final result by the last iteration.
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//0818ef7b-955a-4a6f-bfb2-0a11147df7b8/markdown_0/imgs/img_in_image_box_850_423_1102_651.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A20%3A08Z%2F-1%2F%2F551de06be64618621ed14cfc0c5cce3eae3ba827ca037d23aa65fd672cd04a32" alt="Image" width="21%" /></div>
-
-
-with a subtile of sharedB to update an accumulator tile of size TILE_SIZE_M(64) × TILE_SIZE_N(64).
+As we can see, during each tensor core MMA we take the outer product of a subtile of sharedA with a subtile of sharedB to update an accumulator tile of size TILE_SIZE_M(64) × TILE_SIZE_N(64).
 
 The operand placement rules tell us:
 
-sharedA can live in registers or shared memory.
-
-sharedB must live in shared memory.
-
+- sharedA can live in registers or shared memory.
+- sharedB must live in shared memory.
 - The accumulator D must live in registers (C's tile) in the drawing.
 
 Clearly, no single thread can hold a full  $ 64 \times 64 $ accumulator. Instead, the accumulator is distributed across the entire warp group. In our case, the warp group consists of 128 threads, and all 128 threads cooperate to execute each m64n64k16 WGMMA instruction. Within a single k-iteration, the warp group issues multiple WGMMA instructions back-to-back, each operating on a different slice of the k dimension (2.1, 2.2, etc) and accumulating into the same per-thread registers. Together, these instructions build up the full  $ 64 \times 64 $ output tile.
@@ -1693,13 +1524,12 @@ This layout is not something we choose manually. It is fixed by the hardware and
 
 In the code, this shows up when we initialise the per-thread accumulator registers:
 
-```cuda
+```cpp
 // Initialise thread's accumulator
 // d[4][8] = 32 floats per thread
 float d[WGMMA_N / 16][8];
-```
 memset(d, 0, sizeof(d));
-
+```
 Each thread owns exactly 32 floating-point accumulator values, which together form that thread's fragment of the overall  $ 64 \times 64 $ output tile. During each WGMMA step, these registers are updated in place. Next, we create two SMEM barriers and initialise them to synchronise writes into  $ \text{sharedA} $ and  $ \text{sharedB} $. Both barriers are initialised with all 128 threads in the warp group.
 ```cpp
 // SMEM barriers for A and B
@@ -1713,15 +1543,15 @@ if (threadIdx.x == 0) {
 }
 __syncthreads();
 ```
-Notice, even though we use the cuda::barrier<cuda::thread_scope_block> API (barrier was aliased), we are still issuing a single __synthreads(). The reason for this is due to a bootstrapping problem.
+Notice, even though we use the `cuda::barrier<cuda::thread_scope_block>` API (barrier was aliased), we are still issuing a single `__synthreads()`. The reason for this is due to a bootstrapping problem.
 
 As stated in the  $ \underline{docs} $, before threads can start synchronising using these barriers, the barrier must first be initialised from within the kernel. But, how do threads synchronise in order to initialise the barrier in the first place?
 
-This is why we still use  $ \_{syncthreads} $(. We briefly fall back to an older synchronisation primitive just once, to ensure all threads are synchronised after the barrier has been initialised (since we already seen in earlier kernels  $ \_{syncthreads} $) doesn't need to be initialised). After this one-time bootstrap, we can safely use  $ \_{cuda}::barrier $ normally for the rest of the kernel.
+This is why we still use `__synthreads()`. We briefly fall back to an older synchronisation primitive just once, to ensure all threads are synchronised after the barrier has been initialised (since we already seen in earlier kernels  `__synthreads()` doesn't need to be initialised). After this one-time bootstrap, we can safely use `cuda::barrier` normally for the rest of the kernel.
 
 We then start the outer loopiterating over num_blocks_k (The shared dim), just like in all our previous kernels, and begin issuing bulk loads using the TMA:
 
-```cuda
+```cpp
 barrier::arrival_token tokenA, tokenB;
 for (int block_k_iter = 0; block_k_iter < num_blocks_k; block_k_iter++) {
     // Async loads (Only 1 thread launches the TMA op)
@@ -1745,9 +1575,7 @@ for (int block_k_iter = 0; block_k_iter < num_blocks_k; block_k_iter++) {
 }
 ```
 
-During each iteration over the K dimension, a single thread in the block (thread 0) is responsible for launching the TMA loads for both matrices A and B using cp_async_bulk_tensor_2d_global_to_shared. These instructions enqueue asynchronous bulk copies that move full 2D tiles from GMEM into SMEM based on the tensor maps we constructed earlier. Immediately after issuing each copy, thread 0 calls barrier_arrive_tx, which does two things: it signals its arrival at the barrier, and it informs the barrier of how many bytes are expected to be written by the asynchronous copy. All other threads in the block simply
-
-call bar.arrive(), contributing their arrival without attaching any data transfer. Finally, all threads wait on the barrier using bar.wait(token) (See the  $ \underline{\text{docs}} $ for this one). This wait only completes once all threads in the block have arrived and the TMA engine has finished writing the full tile into SMEM.
+During each iteration over the K dimension, a single thread in the block (thread 0) is responsible for launching the TMA loads for both matrices A and B using cp_async_bulk_tensor_2d_global_to_shared. These instructions enqueue asynchronous bulk copies that move full 2D tiles from GMEM into SMEM based on the tensor maps we constructed earlier. Immediately after issuing each copy, thread 0 calls barrier_arrive_tx, which does two things: it signals its arrival at the barrier, and it informs the barrier of how many bytes are expected to be written by the asynchronous copy. All other threads in the block simply call bar.arrive(), contributing their arrival without attaching any data transfer. Finally, all threads wait on the barrier using bar.wait(token) (See the  $ \underline{\text{docs}} $ for this one). This wait only completes once all threads in the block have arrived and the TMA engine has finished writing the full tile into SMEM.
 
 At that point, we are guaranteed that the SMEM tiles are fully populated and visible to all threads, and it is safe to proceed to the WGMMA compute phase. This is where the warp group executes the WGMMA instructions that actually perform the MMAs. The compute phase follows these steps:
 
@@ -1761,16 +1589,21 @@ At that point, we are guaranteed that the SMEM tiles are fully populated and vis
 
 5. Proceed once complete: Once the WGMMA group completes, all issued wgmma.mma_async operations have been executed, and the accumulated results are safely available in registers. At this point, the kernel can either move on to the next K tile or proceed to the store phase.
 
-```cuda
-warpgroup_commit_batch(); // asm volatile("wgmma.commit_group.sync.aligned;\\n" :: "memory");
+```cpp
+// Compute phase using WGMMA tensor cores
+warpgroup_arrive(); // asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory");
+wgmma64<1, 1, 1, 0, 0>(d, &sharedA[0], &sharedB[0]);
+wgmma64<1, 1, 1, 0, 0>(d, &sharedA[WGMMA_K], &sharedB[WGMMA_K]);
+wgmma64<1, 1, 1, 0, 0>(d, &sharedA[2 * WGMMA_K], &sharedB[2 * WGMMA_K]);
+wgmma64<1, 1, 1, 0, 0>(d, &sharedA[3 * WGMMA_K], &sharedB[3 * WGMMA_K]);
+warpgroup_commit_batch(); // asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory");
+warpgroup_wait<0>();      // asm volatile("wgmma.wait_group.sync.aligned %0;\n" ::"n"(N) : "memory");
 ```
-warpgroup_wait<0>(); // asm volatile("wgmma.wait_group.sync.aligned %0;\\n" :: "n" (N) : "memory")
-
 The last missing piece is actually the WGMMA instruction itself. Above, I intentionally focused on the overall kernel structure first: how tiles are loaded with TMA, how synchronisation works, and how the compute phase is organised. We already saw the wgmma64 function being called during the compute phase, but so far we have treated it as a black box. Now we can finally open it up.
 
 The wgmma64 function is a thin wrapper around the inline PTX instruction: wgmma.mma_async.m64n64k16.f32.bf16.bf16. Its entire shape and signature are dictated by the hardware interface:
 
-```cuda
+```cpp
 template <int ScaleD, int ScaleA, int ScaleB, int TransA, int TransB>
 __device__ void wgmma64(float d[4][8], bf16 *sharedA, bf16 *sharedB)
 {
@@ -1782,40 +1615,37 @@ Each call begins by constructing two matrix descriptors, one for matrix A and on
 
 The core of the function is the inline PTX block:
 
-```cuda
-asm volatile(
-    "\n"
-    "wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 "
-```
-    {"0, %1, %2, %3, %4, %5, %6, %7, "
-    " %8, %9, %10, %11, %12, %13, %14, %15, "
-    " %16, %17, %18, %19, %20, %21, %22, %23, "
-    " %24, %25, %26, %27, %28, %29, %30, %31}, "
-    " %32, "
-    " %33, "
-    " %34, %35, %36, %37, %38; n"
-    "\n"
-    :"+f"(d[0][0]), "+f"(d[0][1]), "+f"(d[0][2]), "+f"(d[0][3]), "+f"(d[0][4]), "+f"(d[0][5]),
-    "+f"(d[0][6]), "+f"(d[0][7]), "+f"(d[1][0]), "+f"(d[1][1]), "+f"(d[1][2]), "+f"(d[1][3]),
-    "+f"(d[1][4]), "+f"(d[1][5]), "+f"(d[1][6]), "+f"(d[1][7]), "+f"(d[2][0]), "+f"(d[2][1]),
-    "+f"(d[2][2]), "+f"(d[2][3]), "+f"(d[2][4]), "+f"(d[2][5]), "+f"(d[2][6]), "+f"(d[2][7]),
-    "+f"(d[3][0]), "+f"(d[3][1]), "+f"(d[3][2]), "+f"(d[3][3]), "+f"(d[3][4]), "+f"(d[3][5]),
-    "+f"(d[3][6]), "+f"(d[3][7])
-
-```cuda
-: "1"(desc_a), "1"(desc_b), "n"(int32_t(ScaleD)), "n"(int32_t(ScaleA)),
-"n"(int32_t(ScaleB)), "n"(int32_t(TransA)), "n"(int32_t(TransB)));
+```cpp
+    asm volatile(
+        "{\n"
+        "wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 "
+        "{%0,   %1,   %2,   %3,   %4,   %5,   %6,   %7,   "
+        " %8,   %9,   %10,  %11,  %12,  %13,  %14,  %15,  "
+        " %16,  %17,  %18,  %19,  %20,  %21,  %22,  %23,  "
+        " %24,  %25,  %26,  %27,  %28,  %29,  %30,  %31},""
+        " %32,"
+        " %33,"
+        " %34, %35, %36, %37, %38;\n"
+        "}\n"
+        : "+f"(d[0][0]), "+f"(d[0][1]), "+f"(d[0][2]), "+f"(d[0][3]), "+f"(d[0][4]), "+f"(d[0][5]),
+          "+f"(d[0][6]), "+f"(d[0][7]), "+f"(d[1][0]), "+f"(d[1][1]), "+f"(d[1][2]), "+f"(d[1][3]),
+          "+f"(d[1][4]), "+f"(d[1][5]), "+f"(d[1][6]), "+f"(d[1][7]), "+f"(d[2][0]), "+f"(d[2][1]),
+          "+f"(d[2][2]), "+f"(d[2][3]), "+f"(d[2][4]), "+f"(d[2][5]), "+f"(d[2][6]), "+f"(d[2][7]),
+          "+f"(d[3][0]), "+f"(d[3][1]), "+f"(d[3][2]), "+f"(d[3][3]), "+f"(d[3][4]), "+f"(d[3][5]),
+          "+f"(d[3][6]), "+f"(d[3][7])
+        : "l"(desc_a), "l"(desc_b), "n"(int32_t(ScaleD)), "n"(int32_t(ScaleA)),
+          "n"(int32_t(ScaleB)), "n"(int32_t(TransA)), "n"(int32_t(TransB)));
 ```
 
-The long list {%0 ... %31} corresponds to the accumulator registers owned by the calling thread. These are both inputs and outputs, which is why they are marked with "++f" in the operand list. Each WGMMA instruction reads the current values from these registers, performs the MMA, and writes the updated results back into the same registers.
+The long list `{%0 ... %31}` corresponds to the accumulator registers owned by the calling thread. These are both inputs and outputs, which is why they are marked with `"+f"` in the operand list. Each WGMMA instruction reads the current values from these registers, performs the MMA, and writes the updated results back into the same registers.
 
-The next two operands, \%32 and \%33, are the matrix descriptors for A and B in SMEM. The final operands encode scaling and transpose flags, which are template parameters so they can be compile-time constants and directly embedded into the instruction.
+The next two operands, `%32` and `%33`, are the matrix descriptors for `A` and `B` in SMEM. The final operands encode scaling and transpose flags, which are template parameters so they can be compile-time constants and directly embedded into the instruction.
 
 Once all WGMMA instructions for a given  $ \kappa $-iteration have been issued and completed, the accumulator registers contain the final results for the output tile. The last step is to write these values back to global memory.
 
-I'll first show the code snippet responsible for the stores. Then, I'll revisit the full register fragment layout for the accumulator D (which corresponds to C in our code), as defined in the documentation. However, instead of trying to interpret the entire warp-group layout at once, I'll explain it by focusing on a single thread (specifically thread 0). By understanding how one thread's register fragments map to output elements, the full layout naturally falls into place.
+I'll first show the code snippet responsible for the stores. Then, I'll revisit the full register fragment layout for the accumulator `D` (which corresponds to `C` in our code), as defined in the documentation. However, instead of trying to interpret the entire warp-group layout at once, I'll explain it by focusing on a single thread (specifically thread 0). By understanding how one thread's register fragments map to output elements, the full layout naturally falls into place.
 
-```cuda
+```cpp
 for (int m_it = 0; m_it < TILE_SIZE_M / WGMMA_M; ++m_it) {
     for (int n_it = 0; n_it < TILE_SIZE_N / WGMMA_N; ++n_it) {
         for (int w = 0; w < WGMMA_N / 16; ++w) { // w = {0, 1, 2, 3}
@@ -1841,55 +1671,7 @@ Here, each thread computes the  $ \text{row} $ index it is responsible for based
 
 This is how the register fragment layout looks like for all threads, focusing on thread 0 only as an example:
 
-```cuda
-for (int w = 0; w < WGMMA_N / 16; ++w) { // w = {0, 1, 2, 3}
-```
-
-Each w corresponds to one 16 column wide slice of the 64 column output tile.
-
-So the base column is:
-
-w = 0 gives columns 0 to 15
-
-w = 1 gives columns 16 to 31
-
-w = 2 gives columns 32 to 47
-
-w = 3 gives columns 48 to 63
-
-```cuda
-int col = 16 * w + 2 * (tid % 4);
-```
-
-For a fixed w, one thread writes 8 values into
-
-two rows: row and row + 8
-
-four columns: col, col + 1, col + 8, col + 9
-
-So per w it is a 2 by 4 stamp.
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a8c3f69-6fda-4455-bb65-e1a0a8d67194/markdown_0/imgs/img_in_image_box_138_425_816_661.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A29%3A27Z%2F-1%2F%2F2a1251944e756dca16119e7f2fb2c1ed932a224a3b3d5dc3e3bd6829388e30a3" alt="Image" width="56%" /></div>
-
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a8c3f69-6fda-4455-bb65-e1a0a8d67194/markdown_0/imgs/img_in_chart_box_283_733_828_1029.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A29%3A27Z%2F-1%2F%2Fce0b04162dfa6867a271c5ddc58642b74cd87f787102fe92073a7a8f6b6bb92f" alt="Image" width="45%" /></div>
-
-
-Two values are
-
-grouped
-
-together
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>0</td><td style='text-align: center; word-wrap: break-word;'>TO: $ d_{1} $ T1: $ d_{1} $ T2: $ d_{1} $ T3: $ d_{1} $ T4: $ d_{1} $ T5: $ d_{1} $ T6: $ d_{1} $ T7: $ d_{1} $ d1</td><td style='text-align: center; word-wrap: break-word;'>TO: $ d_{4} $ d5] T1: $ d_{4} $ d5] T2: $ d_{4} $ d5] T3: $ d_{4} $ d5] T4: $ d_{4} $ d5] T5: $ d_{4} $ d5] T6: $ d_{4} $ d5] T7: $ d_{4} $ d5]</td><td style='text-align: center; word-wrap: break-word;'>TO: $ d_{x} $ d1] T1: $ d_{x} $ d1] T2: $ d_{x} $ d1] T3: $ d_{x} $ d1]</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>7</td><td style='text-align: center; word-wrap: break-word;'>T28: $ d_{1} $ T29: $ d_{1} $ T30: $ d_{1} $ T31: $ d_{1} $ d1</td><td style='text-align: center; word-wrap: break-word;'>T28: $ d_{4} $ d5] T29: $ d_{4} $ d5] T30: $ d_{4} $ d5] T31: $ d_{4} $ d5]</td><td style='text-align: center; word-wrap: break-word;'>...</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>TO: $ d_{2} $ d3] T1: $ d_{2} $ d3] T2: $ d_{2} $ d3] T3: $ d_{2} $ d3] T4: $ d_{2} $ d3] T5: $ d_{2} $ d3] T6: $ d_{2} $ d3] T7: $ d_{2} $ d3</td><td style='text-align: center; word-wrap: break-word;'>TO: $ d_{6} $ d7] T1: $ d_{6} $ d7] T2: $ d_{6} $ d7] T3: $ d_{6} $ d7] T4: $ d_{6} $ d7] T5: $ d_{6} $ d7] T6: $ d_{6} $ d7] T7: $ d_{6} $ d7]</td><td style='text-align: center; word-wrap: break-word;'>TO: $ d_{z} $ d1] T1: $ d_{z} $ d1] T2: $ d_{z} $ d1] T3: $ d_{z} $ d1]</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>15</td><td style='text-align: center; word-wrap: break-word;'>T28: $ d_{2} $ d3] T29: $ d_{2} $ d3] T30: $ d_{2} $ d3] T31: $ d_{2} $ d3</td><td style='text-align: center; word-wrap: break-word;'>T28: $ d_{6} $ d7] T29: $ d_{6} $ d7] T30: $ d_{6} $ d7] T31: $ d_{6} $ d7]</td><td style='text-align: center; word-wrap: break-word;'>...</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>16</td><td style='text-align: center; word-wrap: break-word;'>T32: $ d_{1} $ T33: $ d_{1} $ d1] T34: $ d_{1} $ d1] T35: $ d_{1} $ d1</td><td style='text-align: center; word-wrap: break-word;'>T32: $ d_{4} $ d5] T33: $ d_{4} $ d5] T34: $ d_{4} $ d5] T35: $ d_{4} $ d5]</td><td style='text-align: center; word-wrap: break-word;'>T32: $ d_{z} $ d1] T33: $ d_{z} $ d1] T34: $ d_{z} $ d1] T35: $ d_{z} $ d1]</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>31</td><td style='text-align: center; word-wrap: break-word;'>T60: $ d_{2} $ d3] T61: $ d_{2} $ d3] T62: $ d_{2} $ d3] T63: $ d_{2} $ d3</td><td style='text-align: center; word-wrap: break-word;'>T60: $ d_{4} $ d5] T61: $ d_{4} $ d5] T62: $ d_{4} $ d5] T63: $ d_{4} $ d5]</td><td style='text-align: center; word-wrap: break-word;'>...</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>32</td><td style='text-align: center; word-wrap: break-word;'>T64: $ d_{1} $ T65: $ d_{1} $ d1] T66: $ d_{1} $ d1] T67: $ d_{1} $ d1</td><td style='text-align: center; word-wrap: break-word;'>T64: $ d_{4} $ d5] T65: $ d_{4} $ d5] T66: $ d_{4} $ d5] T67: $ d_{4} $ d5]</td><td style='text-align: center; word-wrap: break-word;'>T64: $ d_{x} $ d1] T65: $ d_{x} $ d1] T66: $ d_{x} $ d1] T67: $ d_{x} $ d1]</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>47</td><td style='text-align: center; word-wrap: break-word;'>T92: $ d_{2} $ d3] T93: $ d_{2} $ d3] T94: $ d_{2} $ d3] T95: $ d_{2} $ d3</td><td style='text-align: center; word-wrap: break-word;'>T92: $ d_{4} $ d5] T93: $ d_{4} $ d5] T94: $ d_{4} $ d5] T95: $ d_{4} $ d5]</td><td style='text-align: center; word-wrap: break-word;'>...</td></tr></table>
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a8c3f69-6fda-4455-bb65-e1a0a8d67194/markdown_1/imgs/img_in_image_box_114_56_1098_204.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-01T02%3A29%3A28Z%2F-1%2F%2F6cd73deda246503ea85a799b08d0bd65fe05866f0cab3df939326c6675ed836d" alt="Image" width="82%" /></div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">WGMMA .m64nNk16 register fragment layout for accumulator matrix D.</div> </div>
-
+![](../../imgs/worklog_optimising_gemm_h100/excalidraw-57.svg)
 
 At this point, we have walked through the entire kernel end-to-end, both from a code perspective and from the underlying hardware execution model. With all the pieces in place, the next step is to benchmark the kernel and look at the performance results.
 
@@ -1897,9 +1679,9 @@ We achieve throughput of 280.4 TFLOP/s, a HUGE improvement from our last kernel,
 
 Performance compared to the full FP32 cuBLAS benchmark is now ~544%, but obviously from now on this comparison isn't "fair" as this cuBLAS version doesn't use tensor cores; I just wanted to put them together to see the big difference.
 
-Our real benchmark from now on is the cuBLAS with bf16 and tensor cores activated. For that, we achieve 37.8%. (Which btw, even though in earlier kernels I reported the FP32 comparative relative performances, I also tested them out in mixed precision compared to the cuBLAS with tensor cores, and the warp tiling achieved only 4.3%, so technically we jumped from 4.3% to 37.8%, almost a 9x improvement.
+Our real benchmark from now on is the cuBLAS with bf16 and tensor cores activated. For that, we achieve 37.8%. Which btw, even though in earlier kernels I reported the FP32 comparative relative performances, I also tested them out in mixed precision compared to the cuBLAS with tensor cores, and the warp tiling achieved only 4.3%, so technically we jumped from 4.3% to 37.8%, almost a 9x improvement.
 
-### Kernel 8: Exploring WGMMA Shapes
+## Kernel 8: Exploring WGMMA Shapes
 
 So far, we have only experimented with a single WGMMA shape: m64n64k16. Unlike traditional CUDA kernels, where we are free to experiment with arbitrary tile sizes as long as the math works out, tensor core MMA operations are much more constrained. NVIDIA only supports a limited, fixed set of matrix shapes for the operands A, B, and the accumulator C, as documented in the  $ \underline{\text{PTX ISA specification}} $ (See table below).
 
@@ -1964,7 +1746,7 @@ The core of this kernel is therefore the compute phase, which looks like this:
 
 // 2. Compute phase using WGMMA tensor cores instructions
 warpgroup_arrive();
-```cuda
+```cpp
 // Outer loop over TILE_SIZE_M in WGMMA_M steps
 // If we have two warp groups, we let each work on a different partition of TILE_SIZE_M
 // @example:
@@ -2021,7 +1803,7 @@ the tensor cores are idle. Because this pattern repeats identically for all 128 
 
 Below are the locations in the code where these stalls arise:
 
-```cuda
+```cpp
 // TMA Launch on one thread
 if (threadIdx.x == 0) {
     cde::cp_async_bulk_tensor_2d_global_to_shared(..., barA);
@@ -2074,7 +1856,7 @@ Before diving into the implementation, the figure below shows the execution mode
 
 The kernel's core look like this:
 
-```cuda
+```cpp
 #pragma nv_diag_suppress static_var_with_dynamic_init
 __shared__ barrier full[NUM_STAGES]; // Signals data is ready
 __shared__ barrier empty[NUM_STAGES]; // Signals slot is available
@@ -2083,7 +1865,7 @@ if (threadIdx.x == 0) {
     for (int i = 0; i < NUM_STAGES; i++) {
 ```
         init(&amp;full[i], num_consumer_groups * 128 + 1); // consumers + producer thread 0
-```cuda
+```cpp
         init(&amp;empty[i], num_consumer_groups * 128 + 1);
     }
     cde::fence_proxy_async_shared_cta();
@@ -2091,7 +1873,7 @@ if (threadIdx.x == 0) {
 ```
 _syncthreads();
 
-```cuda
+```cpp
 if (is_producer) {
     // Producer warp group: Issues TMA Loads
     if (threadIdx.x == 0) {
@@ -2141,7 +1923,7 @@ else {
 ```
     memset(d, 0, sizeof(d));
 
-```cuda
+```cpp
     // Initially signal all empty slots are available
     for (int i = 0; i < NUM_STAGES; i++) {
         barrier::arrival_token = empty[i].arrive();
@@ -2194,7 +1976,7 @@ full[stage].arrive_and_wait();
 ```
 warpgroup_arrive();
 
-```cuda
+```cpp
 #pragma unroll
 for (int m_iter = 0; m_iter < rows_per_consumer_warp_group / WGMMA_M; m_iter++) {
     bf16* sharedA_wgmma_tile_base = A_stage + ((consumer_warp_group_idx * rows_per_consumer_tw_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size + (kb_size
@@ -2348,7 +2130,7 @@ CUTLASS seems to apply a SMEM swizzle for the epilogue, but I will use padding a
 
 The epilogue therefore, will look like this:
 
-```cuda
+```cpp
 int tid  = threadIdx.x % 128;
 int lane = tid % 32;
 int warp = tid / 32;
