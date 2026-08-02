@@ -289,4 +289,4 @@ bootstrap: init barriers + __syncthreads（仅一次）
 2. 对照 §失败：连续调度，理解为何必须改用 tile group  
 3. §软件调度实现 / §源码要点 对着 `matmul_6.cuh`  
 4. 寄存器与双 Consumer 回 [kernel5_larger_tile_regs.md](kernel5_larger_tile_regs.md)  
-5. 下一步 → Blog Kernel 7（更快 barrier）/ 本仓库后续 `matmul_7.cuh`
+5. 下一步 → [kernel7_faster_barriers.md](kernel7_faster_barriers.md)（PTX `mbarrier`）

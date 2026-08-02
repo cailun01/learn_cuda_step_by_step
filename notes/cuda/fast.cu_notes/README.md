@@ -22,5 +22,11 @@ OCR 原文：[`markdowns/blog/Outperforming cuBLAS on H100_ a Worklog.pdf_by_Pad
 | [kernel4_hiding_load_latency.md](docs/kernel4_hiding_load_latency.md) | `examples/matmul/matmul_4.cuh` |
 | [kernel5_larger_tile_regs.md](docs/kernel5_larger_tile_regs.md) | `examples/matmul/matmul_5.cuh` |
 | [kernel6_hiding_store_latency.md](docs/kernel6_hiding_store_latency.md) | `examples/matmul/matmul_6.cuh` |
+| [kernel7_faster_barriers.md](docs/kernel7_faster_barriers.md) | `examples/matmul/matmul_7.cuh` |
+| [kernel8_thread_block_clusters.md](docs/kernel8_thread_block_clusters.md) | `examples/matmul/matmul_8.cuh` |
+| [kernel9_micro_optimizations.md](docs/kernel9_micro_optimizations.md) | `examples/matmul/matmul_9.cuh` |
+| [kernel10_async_stores.md](docs/kernel10_async_stores.md) | `examples/matmul/matmul_10.cuh` |
+| [kernel11_hilbert_curves.md](docs/kernel11_hilbert_curves.md) | `examples/matmul/matmul_11.cuh` |
+| [kernel12_stmatrix_async_store.md](docs/kernel12_stmatrix_async_store.md) | `examples/matmul/matmul_12.cuh`（blog 无对应章；源码增量） |
 
 建议与 `fast.cu` 组成多根工作区：源码用 `@fast.cu/...`，笔记写在本目录。
