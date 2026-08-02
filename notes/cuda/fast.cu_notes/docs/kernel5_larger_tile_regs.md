@@ -394,4 +394,4 @@ Consumer×2: 预 arrive empty[]
 1. §相对 Kernel 4 → §本仓库配置 → **§双 Consumer**（主线）  
 2. 卡住时再看 §硬推失败 / spilling 补课；然后 §Barrier / §`setmaxnreg`  
 3. 流水线细节回 [kernel4_hiding_load_latency.md](kernel4_hiding_load_latency.md)  
-4. 下一步 → Blog Kernel 6（藏 Store）/ 本仓库 `matmul_6.cuh`——会改 **grid 调度** 等，不是在本 kernel 上小改参数
+4. 下一步 → [kernel6_hiding_store_latency.md](kernel6_hiding_store_latency.md)（藏 Store + 软件调度 / L2）

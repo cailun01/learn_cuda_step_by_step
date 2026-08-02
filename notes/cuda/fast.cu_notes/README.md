@@ -21,5 +21,6 @@ OCR 原文：[`markdowns/blog/Outperforming cuBLAS on H100_ a Worklog.pdf_by_Pad
 | [kernel3_larger_tiles.md](docs/kernel3_larger_tiles.md) | `examples/matmul/matmul_3.cuh` |
 | [kernel4_hiding_load_latency.md](docs/kernel4_hiding_load_latency.md) | `examples/matmul/matmul_4.cuh` |
 | [kernel5_larger_tile_regs.md](docs/kernel5_larger_tile_regs.md) | `examples/matmul/matmul_5.cuh` |
+| [kernel6_hiding_store_latency.md](docs/kernel6_hiding_store_latency.md) | `examples/matmul/matmul_6.cuh` |
 
 建议与 `fast.cu` 组成多根工作区：源码用 `@fast.cu/...`，笔记写在本目录。
