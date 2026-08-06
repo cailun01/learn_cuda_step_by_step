@@ -417,6 +417,8 @@ We simulated distributed training of 1T and 2T parameter models on a 1024-GPU cl
 
 Key finding: Unlike smaller models, ultra-large models have memory consumption dominated by activations.
 
+---
+
 1T Model, 768 GPUs – Memory Usage Analysis
 
 Key observations:
@@ -438,6 +440,8 @@ Conclusions:
 As shown in Figure 8 below, we present a detailed memory usage breakdown for the 1T model across different parallelism configurations on 768 GPUs. The chart shows memory consumption categorized by model parameters, gradients, activations, optimizer states, and mixed precision training overhead. This analysis clearly demonstrates that activations dominate memory usage and that context parallelism (CP2) provides the most effective memory savings:
 
 Figure 8: 1T model memory projection showing memory usage breakdown across different parallelism configurations on 768 GPUs
+
+---
 
 2T Model, 768 GPUs – Memory Usage Analysis
 
