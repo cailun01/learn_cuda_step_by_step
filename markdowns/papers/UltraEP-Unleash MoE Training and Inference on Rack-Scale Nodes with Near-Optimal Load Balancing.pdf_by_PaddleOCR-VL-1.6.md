@@ -53,9 +53,9 @@ parameters, UltraEP sustains 94.6 % of the force-balanced ideal throughput in tr
 
 This paper makes the following contributions.
 
-• We characterize non-stationary expert load imbalance in MoE training and serving prefill at scale ( $ §3 $).
+- We characterize non-stationary expert load imbalance in MoE training and serving prefill at scale ( $ §3 $).
 
-• We design UltraEP, the first exact-load balancer in real time for large-EP MoE deployment on RSNs ( $ §4 $).
+- We design UltraEP, the first exact-load balancer in real time for large-EP MoE deployment on RSNs ( $ §4 $).
 
 - We build quota-based planning ( $ §5 $) and RSN-native expert-state communication ( $ §6 $) for hot-path balancing.
 
@@ -217,7 +217,7 @@ Data Plane: RSN Bandwidth Underutilization. RSNs offer high scale-up bandwidth, 
 
 - Magnified Non-Payload Overhead. For irregular weight or gradient synchronization on RSNs, the bottleneck shifts from link bandwidth to control-path overheads, including task tiling and pipelining, data staging, and dynamic addressing, preventing bandwidth saturation. Blindly scaling up parallelism is wasteful and can contend with overlapped backward computation for the same resources.
 
-•  $ \underline{\text{Fan-Out Bottleneck of Hot Experts}} $. Expert replication induces a dynamic subgroup multicast pattern. Under largeEP and skewed load, popular main experts with considerable replicas can incur large fan-out overhead that offsets balancing gains. Some RSNs support offloading multicast to the switch, but this typically assumes predetermined communication groups and delivery modes. In contrast, expert replication yields sparse and volatile groups that can change across layers and microbatches.
+-  $ \underline{\text{Fan-Out Bottleneck of Hot Experts}} $. Expert replication induces a dynamic subgroup multicast pattern. Under largeEP and skewed load, popular main experts with considerable replicas can incur large fan-out overhead that offsets balancing gains. Some RSNs support offloading multicast to the switch, but this typically assumes predetermined communication groups and delivery modes. In contrast, expert replication yields sparse and volatile groups that can change across layers and microbatches.
 
 ## 5 Quota-Driven Planning
 
@@ -444,9 +444,9 @@ Megatron-LM [56]: dev branch, commit e93814b.
 
 - LPLB [13]: a linear-programming solver that augments EPLB with reroute adjustment for each microbatch in training. It enforces at most one replica per expert to reduce overhead. We pair it with EPLB in Megatron-LM.
 
-• SGLang [70]: main branch, v0.5.9+bbe9c7e.
+- SGLang [70]: main branch, v0.5.9+bbe9c7e.
 
-• EPLB+ (w/ exact load): to isolate the benefit of our exact-load quota solving, we replace UltraEP's planning with
+- EPLB+ (w/ exact load): to isolate the benefit of our exact-load quota solving, we replace UltraEP's planning with
 
 - EPLB [12]: a widely used algorithm for computing balanced expert placement plans, based on recent load. We optimize its integration into SGLang and Megatron-LM on RSNs for negligible balancing overhead. We use 50 prefill steps and 3 global batches as the rebalancing frequency for serving and training, respectively. standard EPLB and round-robin reroute while keeping the communication mechanism unchanged.
 
