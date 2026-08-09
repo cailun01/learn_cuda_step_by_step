@@ -94,27 +94,157 @@ init(&empty[i], 128 + 1);
 | `empty[i]` | 槽 `i` **可写**（Consumer 已用完，或初始为空） |
 | `full[i]` | 槽 `i` **可读**（TMA 已搬完，含 `arrive_tx` 字节） |
 
+### barrier 的 `arrive` / `wait` API
+
+`cuda::barrier` 按 **phase（轮次）** 工作。`init(&bar, N)` 规定：当前 phase 要凑齐 **N 次** `arrive`（或等价的 `arrive_tx`）才算完成，然后自动进入下一 phase。本仓库每个槽 `N = 129`（1 个发 TMA 的线程 + 128 个 Consumer）。
+
+| API | 作用 |
+| --- | --- |
+| `token = bar.arrive()` | **报到一次**：当前 phase 的到达计数 −1，返回 `arrival_token`。调用本身**不阻塞**。 |
+| `bar.wait(std::move(token))` | **等到该 token 对应的 phase 完成**才返回。完成条件：到达次数凑齐 N；若用了 `arrive_tx`，还要等登记的异步传输字节到齐。 |
+| `barrier_arrive_tx(bar, 1, nbytes)` | 在 `arrive` 之上多登记「本 phase 还要等 `nbytes` 字节的 TMA」。就到达计数而言仍只算 **1 次**。 |
+
+**`token` 描述什么：**  
+它不是数据指针，也不是「槽空/满」标志，而是一张 **phase 回执**：记录「这次 `arrive` 计入的是 barrier 的**哪一轮**」。`wait(token)` 只等**这一轮**凑齐并结束；barrier 翻到下一 phase 后，旧 token 对应的那轮若已完成，`wait` 才会返回。没有 token、只说「wait barrier」会分不清要等的是刚参加的那轮还是之后的轮次——所以 API 设计成 `arrive` 发回执、`wait` 凭回执等。
+
+常见两种用法：
+
+```text
+① 先报到再等待（参与者自己也要卡住，直到 phase 结束）
+   bar.wait(bar.arrive());          // 等价于 token=arrive(); wait(token);
+
+② 只报到、不等待（发出信号就离开，让别人 wait）
+   bar.arrive();
+```
+
+**源码里的 `bar.wait(bar.arrive())` 是什么意思：**  
+不是另一个 API，只是把用法①写成一行。拆开即：
+
+```cpp
+auto token = bar.arrive();   // 先报到（投 1 票），拿到本轮 phase 回执
+bar.wait(std::move(token));  // 再阻塞，直到这一轮 phase 完成才继续
+```
+
+作用：**自己也算进这一轮计数，并且等到这一轮真正结束。**  
+只有 `arrive()` 是投完票就往下跑；`wait(arrive())` 是投完票还要等到「票齐（若有 `arrive_tx` 还要字节齐）」——门开了再走。
+
+本仓库 `matmul_4.cuh` 两处：
+
+| 代码 | 谁 | 在等什么 |
+| --- | --- | --- |
+| `empty[qidx].wait(empty[qidx].arrive())` | Producer（`tid==0`） | 等待槽可写（预标空 / 还槽的票 + 自己这一票凑齐） |
+| `full[qidx].wait(full[qidx].arrive())` | 每个 Consumer | 等待槽可读（Producer 的 `arrive_tx` + 全体 Consumer 的票 + TMA 字节） |
+
+读成一句：**「我参加本轮握手，并在这里等到握手成功。」**
+
+直觉：把 barrier 当成一扇门——`init` 写明「要听满 N 声」；每次 `arrive` 是一声「我到了」；`wait(token)` 是「等到**我报到的那一轮**门开了再走」。下一轮握手会进入新的 phase，再凑满 N 次。
+
+#### 若 API 表仍「似懂非懂」：先认这三条
+
+1. **`full` / `empty` 只是我们起的名字。** 硬件眼里两个都是普通 `cuda::barrier`：只会计数「到了几次」和（可选）「异步字节到了没有」，**并不知道**「空」或「满」。
+2. **「槽空 / 槽满」= 某一次 phase 凑齐了。** 我们约定：谁在什么时候对哪个 barrier `arrive`，凑齐就表示那件事发生了。换一批线程、换一个名字，协议就变了。
+3. **想 `wait`，通常得先 `arrive`。** `wait` 吃的是 `arrive` 返回的 token（「我等的是我参加的那一轮」）。所以 Producer「等待槽可写」也要先对 `empty` 报到——不是它在声明「我把槽写空了」，而是 **它也要在这一轮计数里占 1 票，然后卡住直到票数够**。
+
+#### 用数字走完「第一个槽、第一轮 K」（建议对着数）
+
+配置：`empty[0]` / `full[0]` 都是 `init(..., 129)`。只看槽 0。
+
+**步骤 A — Consumer 预标空（启动时，每个 Consumer 线程一次）**
+
+```text
+128 个 Consumer 各执行：empty[0].arrive();   // 用法②，不等待
+```
+
+此时 `empty[0]` 到了 **128** 票，还差 **1** 票。Producer 还没动。  
+（含义约定：这些票表示「我同意槽 0 一开始可写」。）
+
+**步骤 B — Producer 等待可写**
+
+```text
+Producer tid==0：empty[0].wait(empty[0].arrive());
+```
+
+它的 `arrive` 投出第 **129** 票 → phase 完成 → 它的 `wait` **立刻通过**（若 Consumer 预 arrive 已做完）。  
+若 Consumer 还没预 arrive，Producer 会堵在 `wait`，直到 128 票到齐。
+
+通过之后 Producer 才去发 TMA——约定上这表示「确认可以往槽 0 写」。
+
+**步骤 C — Producer 宣告可读（自己不等）**
+
+```text
+TMA → sA[0], sB[0]（完成通知挂在 full[0]）
+barrier_arrive_tx(full[0], 1, A+B字节);   // 对 full 只投 1 票 + 挂字节
+```
+
+`full[0]` 现在有 **1** 票 + 一笔未完成的字节账；还差 **128** 票。Producer **不对** `full` 做 `wait`，去准备下一槽。
+
+**步骤 D — Consumer 等待可读**
+
+```text
+128 个 Consumer 各：full[0].wait(full[0].arrive());
+```
+
+每人投 1 票 → 票数 1+128=129；再等 TMA 字节到齐 → `wait` 返回 → 开始 wgmma。  
+（Producer 那 1 票来自 C；没有 C，Consumer 会永远等「满」。）
+
+**步骤 E — Consumer 还槽（只投票）**
+
+```text
+算完后，128 个 Consumer 各：empty[0].arrive();   // 进入 empty 的下一 phase
+```
+
+这是 **新一轮** `empty` 的 128 票。Producer 下一轮再对 `empty[0]` 做 `wait(arrive())` 投出第 129 票，才能再次写入槽 0。
+
+```text
+时间线（槽 0，第一轮）:
+
+  Consumer:  empty.arrive ×128     ──────────────────────────► full.wait(arrive)×128 ► wgmma ► empty.arrive×128
+  Producer:           empty.wait(arrive) ► TMA ► arrive_tx(full) ►（去忙别的槽）
+                      ▲                      │
+                      └─ 凑齐 129 才放行      └─ Consumer 侧凑齐 129 + 字节才放行
+```
+
+#### 对照表（有了上面数字再看）
+
+| 谁 | 典型写法 | 在协议里扮演什么 |
+| --- | --- | --- |
+| Producer **等待**槽可写 | `empty[i].wait(empty[i].arrive())` | 投 empty 的第 129 票，并阻塞到 129 齐（预标空或还槽） |
+| Producer 宣告槽可读 | `barrier_arrive_tx(full[i], …)` | 投 full 的 1 票并挂 TMA；**自己不**在 full 上等待 |
+| Consumer **等待**槽可读 | `full[i].wait(full[i].arrive())` | 投满 128 票并阻塞到「票齐 + 字节齐」 |
+| Consumer 还槽 / 预标空 | `empty[i].arrive()` | 只投 empty 的票，让 Producer 去 `wait` |
+
+#### 似懂非懂时常见的暗坑（可对号入座）
+
+| 心里的疑问 | 澄清 |
+| --- | --- |
+| Producer 又没「弄空」槽，为什么要对 `empty` `arrive`？ | `arrive` ≠「我弄空了」。它只是「我参加这一轮计数」。弄空/可写是 **整轮 129 票凑齐** 这件事。 |
+| Consumer 也没搬数据，为什么要对 `full` `arrive`？ | 同理：Consumer 的 128 票是「我们都到齐、可以一起读」；真正的数据就绪靠 Producer 的 `arrive_tx` 字节。两边票加在一起才开门。 |
+| 为什么不是「Producer 等 Consumer 的信号」这种单向锁？ | `cuda::barrier` 的模型是 **多方报到齐**，不是 mutex。角色不对称靠「谁 wait、谁只 arrive、谁 arrive_tx」编码进协议。 |
+| `full` 和 `empty` 会不会搞混？ | 记住口诀：**写之前等 `empty`，读之前等 `full`；写完 `arrive_tx(full)`，读完 `arrive(empty)`。** |
+| 第一轮没有「还槽」，Producer 怎么等空？ | 靠启动时 Consumer 对所有 `empty[i]` 的预 `arrive`（步骤 A）。没有这一步，Producer 卡在第一个 `empty.wait`。 |
+
 ### Producer（Blog）
 
 ```text
 for 每个 K tile，环形下标 idx:
-  empty[idx].arrive(); empty[idx].wait();   // 等槽空
+  empty[idx].arrive(); empty[idx].wait();   // 用法①：参与 empty 计数并等到「槽空」
   TMA → sA[idx]、sB[idx]（挂到 full[idx]）
-  barrier_arrive_tx(full[idx], 1, 字节数)  // 登记「搬完才算满」
+  barrier_arrive_tx(full[idx], 1, 字节数)  // 对 full：arrive + 登记字节（自己不等 full）
 ```
 
 ### Consumer（Blog）
 
 ```text
-一开始对所有 empty[i].arrive();   // 让 Producer 认为缓冲一开始全空
+一开始对所有 empty[i].arrive();   // 用法②：预报到，凑齐后 Producer 才能第一次等空成功
 
 for 每个 K tile，环形 idx:
-  full[idx].arrive(); full[idx].wait();   // 等槽满
+  full[idx].arrive(); full[idx].wait();   // 用法①：等到「槽满」（含 TMA 字节）
   wgmma 吃 sA[idx] / sB[idx]
-  empty[idx].arrive();                   // 还槽给 Producer
+  empty[idx].arrive();                   // 用法②：还槽，只报到，让 Producer 侧 wait 放行
 ```
 
-Blog 还用 `QSIZE=2` 的状态图说明：双方速度可以不同，队列吸收抖动。
+Blog 还用 `QSIZE=2` 的状态图说明：双方速度可以不同，队列吸收抖动。  
+（本仓库 `expected = num_consumers*128+1` 时谁必须 `arrive`、为何不是 256 → 见后文「逐段讲解」/ Host 配置旁注。）
 
 ### 性能（Blog）
 
@@ -179,7 +309,7 @@ for (block_k_iter = 0 .. num_blocks_k-1; ++qidx) {
 
 - A、B **共用同一个** `full[qidx]`；`arrive_tx` 字节 = **两块 tile 之和**（两次 TMA 的完成字节累加到同一 transaction；只应 **`arrive_tx` 一次**）。
 - **GMEM 坐标**仍是 `block_k_iter*BK`、`num_block_m*BM` / `num_block_n*BN`；变的是 SMEM 基址带 `qidx*`。
-- Producer **只** `arrive_tx(full)`，**从不** `wait(full)`；等「槽满」只在 Consumer。
+- Producer **只** `arrive_tx(full)`，**从不** `wait(full)`；等待「槽满」只在 Consumer。
 - 环形：`qidx` 走到 `QSIZE` 归零（与 blog `(idx+1)%QSIZE` 等价）。
 
 ### Consumer 路径（`wg_idx >= 1`）

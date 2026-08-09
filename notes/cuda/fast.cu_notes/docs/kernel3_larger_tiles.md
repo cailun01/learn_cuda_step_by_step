@@ -181,6 +181,16 @@ warpgroup_wait<0>();
 | 行偏置 | `m_it*WGMMA_M` | `yo = m_it*WGMMA_M + wg_idx*B_WG_M` |
 | `tid` | `threadIdx.x` | **`threadIdx.x % 128`**（为多 warp-group 预留；当前 128 线程时等价于 `threadIdx.x`） |
 
+```cpp
+uint32_t tid = threadIdx.x % 128;
+uint32_t lane = tid & 31;   // == tid % 32
+uint32_t warp = tid / 32;
+uint32_t row = warp*16 + lane / 4;
+int col = 16*w + 2*(tid % 4);
+```
+
+`lane = tid & 31`相当于`tid % 32`。
+
 每人仍写 8 个 fragment 槽位（`d[..][0..7]` → `row/row+8` × `col..col+9`），与 Kernel 2 / PTX fragment 相同；靠 **`m_it`×2** 与 **`w`×8** 铺满**本 warp-group**负责的 `B_WG_M × BN`（只有一个 warp-group 时即整块 `128×128`）。
 
 ---
