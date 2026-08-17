@@ -50,18 +50,13 @@ Existing compiler infrastructure cannot address this bottleneck. PyTorch's torch
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//5f0b8667-f312-4ba8-b221-796706e74cb5/markdown_1/imgs/img_in_chart_box_217_158_610_427.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2F92d84dd467e2a17451c894ba105455f54c5fbc5a97d4b5be1f8d57aa9a154340" alt="Image" width="32%" /></div>
 
-
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//5f0b8667-f312-4ba8-b221-796706e74cb5/markdown_1/imgs/img_in_chart_box_611_163_1007_426.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2F2774f50c53c0a21bfe47cc970c95b2e1967e892f483ef0f8dd156e3f6194eb9b" alt="Image" width="32%" /></div>
-
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//5f0b8667-f312-4ba8-b221-796706e74cb5/markdown_1/imgs/img_in_chart_box_217_440_610_700.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2F4b2a71fc9a6e748c810fffe9a5eccfd410368c1caedb176a9e9d7fe098ccb163" alt="Image" width="32%" /></div>
 
-
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//5f0b8667-f312-4ba8-b221-796706e74cb5/markdown_1/imgs/img_in_chart_box_610_440_1006_698.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2Fcfb53570bf70216385f29b955d7ce4a9a6b0b5e63b253760148bd2ba3a211cbf" alt="Image" width="32%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 1: SwiGLU activation as a fraction of total MLP execution time across Qwen-2.5 model sizes. Smaller models spend up to 37% of MLP time on SwiGLU and intermediate materialization, motivating tile-level fusion.</div> </div>
-
+*Figure 1: SwiGLU activation as a fraction of total MLP execution time across Qwen-2.5 model sizes. Smaller models spend up to 37% of MLP time on SwiGLU and intermediate materialization, motivating tile-level fusion.*
 
 Inspired by FlashAttention's Dao et al. [2022] success in eliminating intermediate materialization for attention, we apply IO-aware kernel design to the MLP block. However, the MLP fusion challenge is fundamentally different: it involves two independent GeMMs with separate weight matrices that must be coordinated, rather than a single attention computation.
 
@@ -81,7 +76,7 @@ We present two complementary CUTLASS-based SM90 kernels Thakkar et al. [2023] th
 
 Shazeer Shazeer [2020] introduced gated linear unit variants (GEGLU, SwiGLU, ReGLU) as replacements for the standard FFN activation, demonstrating consistent quality improvements. SwiGLU,
 
-which computes  $ \text{SiLU}(xW_1)\odot(xW_2) $ where  $ xW_1 $ is the gate projection and  $ xW_2 $ is the up projection, has since become the default activation in LLaMA Touvron et al. [2023], Qwen-2.5 Yang et al. [2024], Mistral, and Gemma. The two-input gated structure that makes  $ \text{SWiGLU} $ effective — requiring both a Gate and Up projection through separate weight matrices — is precisely what creates the fusion challenge our work addresses. Prior optimizations have treated  $ \text{SWiGLU} $ as a lightweight element-wise kernel launched after the  $ \text{GeMMs} $; we show that for small-to-medium models, this element-wise operation and its intermediate materialization constitute up to 37% of MLP time.
+which computes  $ \text{SiLU}(xW_1)\odot(xW_2) $ where  $ xW_1 $ is the gate projection and  $ xW_2 $ is the up projection, has since become the default activation in LLaMA Touvron et al. [2023], Qwen-2.5 Yang et al. [2024], Mistral, and Gemma. The two-input gated structure that makes  $ \text{SwiGLU} $ effective — requiring both a Gate and Up projection through separate weight matrices — is precisely what creates the fusion challenge our work addresses. Prior optimizations have treated  $ \text{SwiGLU} $ as a lightweight element-wise kernel launched after the  $ \text{GeMMs} $; we show that for small-to-medium models, this element-wise operation and its intermediate materialization constitute up to 37% of MLP time.
 
 ### 2.2 IO-Aware Kernel Design
 
@@ -89,7 +84,7 @@ FlashAttention Dao et al. [2022], Dao [2024] established the paradigm of IO-awar
 
 ### 2.3 GPU Kernel Optimization Frameworks
 
-CUTLASS 3.x Thakkar et al. [2023] provides the substrate for our implementation, offering war-specialized scheduling (Pingpong, Cooperative), Epilogue Visitor Trees (EVTs) for composable post-GeMM operations, and TMA for hardware-accelerated async data movement on SM90. Our work demonstrates two novel uses of CUTLASS: (1) inserting activation computation between two GeMM phases within the Pingpong consumer loop (Kernel-1), and (2) extending EVTs with a custom PairMulStore node that fuses a gated activation during the store phase (Kernel-2).
+CUTLASS 3.x Thakkar et al. [2023] provides the substrate for our implementation, offering warp-specialized scheduling (Pingpong, Cooperative), Epilogue Visitor Trees (EVTs) for composable post-GeMM operations, and TMA for hardware-accelerated async data movement on SM90. Our work demonstrates two novel uses of CUTLASS: (1) inserting activation computation between two GeMM phases within the Pingpong consumer loop (Kernel-1), and (2) extending EVTs with a custom PairMulStore node that fuses a gated activation during the store phase (Kernel-2).
 
 Triton Tillet et al. [2019] offers a higher-level alternative for kernel development, operating on tile-level abstractions with compiler-managed scheduling. While Triton enables rapid prototyping of fused kernels, it provides insufficient control over warp-level scheduling to implement our fine-grained MMA-activation overlap. A Triton-based SwiGLU fusion would be limited to basic epilogue fusion without the tile-level temporal overlap that drives our largest speedups.
 
@@ -105,25 +100,23 @@ We present two complementary CUTLASS-based SM90 kernels that fuse SwiGLU activat
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//5f0b8667-f312-4ba8-b221-796706e74cb5/markdown_3/imgs/img_in_image_box_307_143_912_389.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A05Z%2F-1%2F%2F555d04e35faa844bbd05aacdcdc94f930bccb01e34992d6bfe924fd31cd33799" alt="Image" width="49%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 2: Memory access pattern comparison. Left: Unfused SwiGLU requires writing/reading intermediate Gate and Up tensors through HBM (8 total HBM operations). Right: Fused kernel computes SwiGLU in registers, eliminating 4 intermediate HBM operations.</div> </div>
-
+*Figure 2: Memory access pattern comparison. Left: Unfused SwiGLU requires writing/reading intermediate Gate and Up tensors through HBM (8 total HBM operations). Right: Fused kernel computes SwiGLU in registers, eliminating 4 intermediate HBM operations.*
 
 ### 3.1 Background: SwiGLU MLP Structure
 
 The MLP block in modern LLMs using SwiGLU Shazeer [2020] computes:
 
- $$ \mathbf{G a t e}=A\times W_{1}\in\mathbb{R}^{M\times N} $$ 
+ $$ \text{Gate}=A\times W_{1}\in\mathbb{R}^{M\times N} $$ 
 
- $$ \mathbf{U}\mathbf{p}=A\times W_{2}\in\mathbb{R}^{M\times N} $$ 
+ $$ \text{Up}=A\times W_{2}\in\mathbb{R}^{M\times N} $$ 
 
- $$ Y=\mathrm{SiLU}(\mathrm{Gate})\odot\mathrm{Up} $$ 
+ $$ Y=\text{SiLU}(\text{Gate})\odot\text{Up} $$ 
 
 where  $ A \in \mathbb{R}^{M \times K} $ is the input activation,  $ W_1, W_2 \in \mathbb{R}^{K \times N} $ are separate weight matrices,  $ \text{SiLU}(x) = x \cdot \sigma(x) $ is the Swish activation, and  $ \odot $ denotes element-wise multiplication.
 
 Memory Traffic Problem. In a standard (unfused) implementation, the computation requires 8 HBM operations for the intermediate tensors:
 
-1. Write Gate to HBM  $ (M \times N \times 2 $ bytes, BF16 $
+1. Write Gate to HBM ($M \times N \times 2$ bytes, BF16)
 
 2. Write Up to HBM ( $ M \times N \times 2 $ bytes)
 
@@ -139,19 +132,17 @@ Quantifying the Bottleneck. Our profiling (Section 5) shows that SwiGLU and its 
 
 Arithmetic Intensity Analysis. For the unfused baseline, the arithmetic intensity is:
 
- $$ \mathrm{AI}_{\mathrm{unfused}}=\frac{2\cdot2MKN+2MN}{2(MK+2KN+4MN+MN)\cdot2} $$ 
+ $$ \text{AI}_{\text{unfused}}=\frac{2\cdot 2MKN+2MN}{2(MK+2KN+4MN+MN)\cdot 2} $$ 
 
 where the numerator counts FLOPs (two GeMMs of 2MKN each plus 2MN for SwiGLU) and the denominator counts bytes transferred (input A, two weights, four intermediate transfers, and output Y, all in BF16). By fusing, we eliminate 4MN elements of intermediate traffic:
 
- $$ \mathrm{AI}_{\mathrm{fused}}=\frac{4MKN+2MN}{2(MK+2KN+MN)\cdot2} $$ 
+ $$ \text{AI}_{\text{fused}}=\frac{4MKN+2MN}{2(MK+2KN+MN)\cdot 2} $$ 
 
 This increases arithmetic intensity by 6–247% depending on the ratio M/K (Table 3 in Section 5.3).
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//c340bfdd-b532-4277-a354-f258880db960/markdown_0/imgs/img_in_image_box_277_144_946_269.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A03Z%2F-1%2F%2F2b77fcd94af30c24fe6a9d4d0570dde2f8237089c7f76f5d8d5254c847ce8704" alt="Image" width="54%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 3: Kernel-1 Pingpong schedule timeline. Swish computation (green) on the Gate accumulator overlaps with the producer's TMA loads for Up tiles, hiding activation latency within the load-compute pipeline.</div> </div>
-
+*Figure 3: Kernel-1 Pingpong schedule timeline. Swish computation (green) on the Gate accumulator overlaps with the producer's TMA loads for Up tiles, hiding activation latency within the load-compute pipeline.*
 
 ### 3.2 Kernel-1: Sync SwiGLU via Pingpong Schedule Overlap
 
@@ -167,7 +158,7 @@ Threadblock Design. Kernel-1 creates an  $ [M, N] $ threadblock grid. Each threa
 
 3. Up tile: MMA of  $ A_{tile} \times W_{2,tile} $, accumulated similarly
 
-4. Epilogue: Element-wise multiplication SiLU(Gate $ _{tile} $) ☉ Up $ _{tile} $ followed by store to HBM
+4. Epilogue: Element-wise multiplication $\text{SiLU}(\text{Gate}_{\text{tile}})\odot\text{Up}_{\text{tile}}$ followed by store to HBM
 
 The critical advantage is that Swish computation (step 2) overlaps temporally with the producer warp's TMA loads for the Up weight tiles. Since Swish involves only element-wise operations on registers (sigmoid approximation and multiply), it completes within the load latency without extending the critical path.
 
@@ -181,15 +172,13 @@ Epilogue Visitor Trees (EVTs). CUTLASS 3.x provides Epilogue Visitor Trees Thakk
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//c340bfdd-b532-4277-a354-f258880db960/markdown_1/imgs/img_in_image_box_402_144_820_351.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2F6d4c673061fb07466344f1d95d893cfeef6e2f3433a3c41c0f147caf9043a3da" alt="Image" width="34%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 4: Threadblock grid comparison. Left: Kernel-1 uses  $ [M, N] $ blocks, each sequentially computing Gate and Up. Right: Kernel-2 uses  $ [M, 2N] $ blocks over interleaved weights with even columns for Gate and odd columns for Up; the PairMulStore EVT fuses adjacent columns within each block's accumulator.</div> </div>
-
+*Figure 4: Threadblock grid comparison. Left: Kernel-1 uses $ [M, N] $ blocks, each sequentially computing Gate and Up. Right: Kernel-2 uses $ [M, 2N] $ blocks over interleaved weights with even columns for Gate and odd columns for Up; the PairMulStore EVT fuses adjacent columns within each block's accumulator.*
 
 during the epilogue phase, enabling fusion of arbitrary element-wise operations with the GeMM store without additional kernel launches.
 
 Key Insight: PairMulStore EVT Node. We introduce a custom EVT node, PairMulStore, that operates on the  $ [M, 2N] $ accumulator within a single threadblock. For each output position  $ (m, n) $, the node reads the adjacent column pair from the accumulator:
 
- $$ \mathrm{PairMulStore}(D[m,2n],D[m,2n+1])=\mathrm{SiLU}(D[m,2n])\odot D[m,2n+1] $$ 
+ $$ \texttt{PairMulStore}(D[m,2n],D[m,2n{+}1])=\text{SiLU}(D[m,2n])\odot D[m,2n{+}1] $$ 
 
 where even columns correspond to Gate values and odd columns to Up values. This integrates SwiGLU computation into the store phase itself, overlapping the arithmetic of SiLU and element-wise multiply with the TMA stores of the previous tile's output.
 
@@ -225,10 +214,12 @@ We benchmark using the hidden dimension  $ (K) $ and Feed-Forward Network (FFN) 
 
 <div style="text-align: center;"><div style="text-align: center;">Table 1: Qwen-2.5 model configurations used for benchmarking.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>Hidden Dim  $ (K) $</td><td style='text-align: center; word-wrap: break-word;'>FFN Size  $ (N) $</td><td style='text-align: center; word-wrap: break-word;'>Parameters</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 0.5B</td><td style='text-align: center; word-wrap: break-word;'>896</td><td style='text-align: center; word-wrap: break-word;'>4864</td><td style='text-align: center; word-wrap: break-word;'>0.5B</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 1.5B</td><td style='text-align: center; word-wrap: break-word;'>1536</td><td style='text-align: center; word-wrap: break-word;'>8960</td><td style='text-align: center; word-wrap: break-word;'>1.5B</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 14B</td><td style='text-align: center; word-wrap: break-word;'>5120</td><td style='text-align: center; word-wrap: break-word;'>13824</td><td style='text-align: center; word-wrap: break-word;'>14B</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 72B</td><td style='text-align: center; word-wrap: break-word;'>8192</td><td style='text-align: center; word-wrap: break-word;'>29568</td><td style='text-align: center; word-wrap: break-word;'>72B</td></tr></table>
+| Model | Hidden Dim $ (K) $ | FFN Size $ (N) $ | Parameters |
+| --- | --- | --- | --- |
+| Qwen-2.5 0.5B | 896 | 4864 | 0.5B |
+| Qwen-2.5 1.5B | 1536 | 8960 | 1.5B |
+| Qwen-2.5 14B | 5120 | 13824 | 14B |
+| Qwen-2.5 72B | 8192 | 29568 | 72B |
 
 ### 4.2 Batch Configurations
 
@@ -242,10 +233,16 @@ We compare against two PyTorch baselines:
 
 <div style="text-align: center;"><div style="text-align: center;">Table 2: Speedup over PyTorch eager baseline (cuBLAS + separate SwiGLU). Bold indicates the faster kernel per configuration. Both kernels achieve  $ \geq 1.0 \times $ in 19/20 configs.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>Kernel</td><td style='text-align: center; word-wrap: break-word;'>M=256</td><td style='text-align: center; word-wrap: break-word;'>M=512</td><td style='text-align: center; word-wrap: break-word;'>M=1024</td><td style='text-align: center; word-wrap: break-word;'>M=2048</td><td style='text-align: center; word-wrap: break-word;'>M=4096</td></tr><tr><td rowspan="2">0.5B</td><td style='text-align: center; word-wrap: break-word;'>K1 (Sync)</td><td style='text-align: center; word-wrap: break-word;'>2.41</td><td style='text-align: center; word-wrap: break-word;'>1.92</td><td style='text-align: center; word-wrap: break-word;'>1.90</td><td style='text-align: center; word-wrap: break-word;'>2.08</td><td style='text-align: center; word-wrap: break-word;'>1.96</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>K2 (Intlv)</td><td style='text-align: center; word-wrap: break-word;'>2.47</td><td style='text-align: center; word-wrap: break-word;'>2.33</td><td style='text-align: center; word-wrap: break-word;'>2.15</td><td style='text-align: center; word-wrap: break-word;'>2.10</td><td style='text-align: center; word-wrap: break-word;'>2.15</td></tr><tr><td rowspan="2">1.5B</td><td style='text-align: center; word-wrap: break-word;'>K1 (Sync)</td><td style='text-align: center; word-wrap: break-word;'>1.48</td><td style='text-align: center; word-wrap: break-word;'>1.40</td><td style='text-align: center; word-wrap: break-word;'>1.42</td><td style='text-align: center; word-wrap: break-word;'>1.43</td><td style='text-align: center; word-wrap: break-word;'>1.36</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>K2 (Intlv)</td><td style='text-align: center; word-wrap: break-word;'>1.77</td><td style='text-align: center; word-wrap: break-word;'>1.56</td><td style='text-align: center; word-wrap: break-word;'>1.51</td><td style='text-align: center; word-wrap: break-word;'>1.46</td><td style='text-align: center; word-wrap: break-word;'>1.35</td></tr><tr><td rowspan="2">14B</td><td style='text-align: center; word-wrap: break-word;'>K1 (Sync)</td><td style='text-align: center; word-wrap: break-word;'>1.32</td><td style='text-align: center; word-wrap: break-word;'>1.11</td><td style='text-align: center; word-wrap: break-word;'>1.15</td><td style='text-align: center; word-wrap: break-word;'>1.08</td><td style='text-align: center; word-wrap: break-word;'>1.11</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>K2 (Intlv)</td><td style='text-align: center; word-wrap: break-word;'>1.26</td><td style='text-align: center; word-wrap: break-word;'>1.22</td><td style='text-align: center; word-wrap: break-word;'>1.17</td><td style='text-align: center; word-wrap: break-word;'>1.08</td><td style='text-align: center; word-wrap: break-word;'>1.12</td></tr><tr><td rowspan="2">72B</td><td style='text-align: center; word-wrap: break-word;'>K1 (Sync)</td><td style='text-align: center; word-wrap: break-word;'>1.18</td><td style='text-align: center; word-wrap: break-word;'>1.16</td><td style='text-align: center; word-wrap: break-word;'>1.06</td><td style='text-align: center; word-wrap: break-word;'>1.01</td><td style='text-align: center; word-wrap: break-word;'>0.99</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>K2 (Intlv)</td><td style='text-align: center; word-wrap: break-word;'>1.25</td><td style='text-align: center; word-wrap: break-word;'>1.15</td><td style='text-align: center; word-wrap: break-word;'>1.06</td><td style='text-align: center; word-wrap: break-word;'>1.01</td><td style='text-align: center; word-wrap: break-word;'>0.99</td></tr></table>
+| Model | Kernel | M=256 | M=512 | M=1024 | M=2048 | M=4096 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.5B | K1 (Sync) | 2.41 | 1.92 | 1.90 | 2.08 | 1.96 |
+| 0.5B | K2 (Intlv) | 2.47 | 2.33 | 2.15 | 2.10 | 2.15 |
+| 1.5B | K1 (Sync) | 1.48 | 1.40 | 1.42 | 1.43 | 1.36 |
+| 1.5B | K2 (Intlv) | 1.77 | 1.56 | 1.51 | 1.46 | 1.35 |
+| 14B | K1 (Sync) | 1.32 | 1.11 | 1.15 | 1.08 | 1.11 |
+| 14B | K2 (Intlv) | 1.26 | 1.22 | 1.17 | 1.08 | 1.12 |
+| 72B | K1 (Sync) | 1.18 | 1.16 | 1.06 | 1.01 | 0.99 |
+| 72B | K2 (Intlv) | 1.25 | 1.15 | 1.06 | 1.01 | 0.99 |
 
 2. torch.compile (max-autotune): PyTorch's compiler with maximum optimization, enabling CUDA graphs, Triton autotuning, and kernel selection between cuBLAS and Tritongenerated kernels.
 
@@ -273,18 +270,13 @@ To provide practical deployment guidance, we characterize the batch size at whic
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//625ba419-10d7-4655-8a72-0e31f47b1640/markdown_0/imgs/img_in_chart_box_216_145_616_423.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A03Z%2F-1%2F%2F0387317191231d10c7a4870b2f9156c4c2762c26d4d5a8e7741fc2961b41362e" alt="Image" width="32%" /></div>
 
-
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//625ba419-10d7-4655-8a72-0e31f47b1640/markdown_0/imgs/img_in_chart_box_622_145_1007_422.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A03Z%2F-1%2F%2F6b9070da3fbb8d2917af1653f09cd833e8553bc893647861c80099b7ed842846" alt="Image" width="31%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 5: Speedup heatmaps for Kernel-1 (left) and Kernel-2 (right) relative to PyTorch eager baseline. Darker colors indicate higher speedup. Kernel-2 achieves uniformly higher speedups for small models, while Kernel-1 is competitive only for large models at high batch sizes.</div> </div>
-
+*Figure 5: Speedup heatmaps for Kernel-1 (left) and Kernel-2 (right) relative to PyTorch eager baseline. Darker colors indicate higher speedup. Kernel-2 achieves uniformly higher speedups for small models, while Kernel-1 is competitive only for large models at high batch sizes.*
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//625ba419-10d7-4655-8a72-0e31f47b1640/markdown_0/imgs/img_in_chart_box_218_546_1002_992.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2Fd2e291e67b9beefe67624948761c3dad38d7dd42653d33c5fa12faf647e52d71" alt="Image" width="64%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 6: Kernel-1 to Kernel-2 latency ratio across batch sizes. Values >1.0 indicate Kernel-2 is faster. The crossover point (ratio = 1.0) shifts left with increasing model size.</div> </div>
-
+*Figure 6: Kernel-1 to Kernel-2 latency ratio across batch sizes. Values >1.0 indicate Kernel-2 is faster. The crossover point (ratio = 1.0) shifts left with increasing model size.*
 
 • Qwen-2.5 0.5B: No crossover — Kernel-2 is faster at all batch sizes (M = 256–4096).
 
@@ -302,17 +294,25 @@ We place all configurations on the H100 roofline to explain the mechanism behind
 
 <div style="text-align: center;"><div style="text-align: center;">Table 3: Arithmetic intensity shift from fusion (FLOP/Byte). Fusion eliminates intermediate tensor traffic, increasing AI by 6–247%.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>M=256</td><td style='text-align: center; word-wrap: break-word;'>M=1024</td><td style='text-align: center; word-wrap: break-word;'>M=4096</td><td style='text-align: center; word-wrap: break-word;'>AI Increase</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>0.5B</td><td style='text-align: center; word-wrap: break-word;'>147  $ \rightarrow $ 219</td><td style='text-align: center; word-wrap: break-word;'>259  $ \rightarrow $ 612</td><td style='text-align: center; word-wrap: break-word;'>319  $ \rightarrow $ 1107</td><td style='text-align: center; word-wrap: break-word;'>49-247%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>1.5B</td><td style='text-align: center; word-wrap: break-word;'>179  $ \rightarrow $ 233</td><td style='text-align: center; word-wrap: break-word;'>376  $ \rightarrow $ 737</td><td style='text-align: center; word-wrap: break-word;'>519  $ \rightarrow $ 1600</td><td style='text-align: center; word-wrap: break-word;'>30-208%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>14B</td><td style='text-align: center; word-wrap: break-word;'>226  $ \rightarrow $ 248</td><td style='text-align: center; word-wrap: break-word;'>666  $ \rightarrow $ 901</td><td style='text-align: center; word-wrap: break-word;'>1301  $ \rightarrow $ 2647</td><td style='text-align: center; word-wrap: break-word;'>10-103%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>72B</td><td style='text-align: center; word-wrap: break-word;'>237  $ \rightarrow $ 251</td><td style='text-align: center; word-wrap: break-word;'>770  $ \rightarrow $ 948</td><td style='text-align: center; word-wrap: break-word;'>1766  $ \rightarrow $ 3105</td><td style='text-align: center; word-wrap: break-word;'>6-76%</td></tr></table>
+| Model | M=256 | M=1024 | M=4096 | AI Increase |
+| --- | --- | --- | --- | --- |
+| 0.5B | 147 $ \rightarrow $ 219 | 259 $ \rightarrow $ 612 | 319 $ \rightarrow $ 1107 | 49-247% |
+| 1.5B | 179 $ \rightarrow $ 233 | 376 $ \rightarrow $ 737 | 519 $ \rightarrow $ 1600 | 30-208% |
+| 14B | 226 $ \rightarrow $ 248 | 666 $ \rightarrow $ 901 | 1301 $ \rightarrow $ 2647 | 10-103% |
+| 72B | 237 $ \rightarrow $ 251 | 770 $ \rightarrow $ 948 | 1766 $ \rightarrow $ 3105 | 6-76% |
 
 <div style="text-align: center;"><div style="text-align: center;">Table 4: Compute utilization (% of peak BF16 TFLOPS). Fusion doubles utilization for small models, reaching 79.5% peak.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>M</td><td style='text-align: center; word-wrap: break-word;'>Baseline</td><td style='text-align: center; word-wrap: break-word;'>Kernel-1</td><td style='text-align: center; word-wrap: break-word;'>Kernel-2</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>0.5B</td><td style='text-align: center; word-wrap: break-word;'>256</td><td style='text-align: center; word-wrap: break-word;'>13.0%</td><td style='text-align: center; word-wrap: break-word;'>31.4%</td><td style='text-align: center; word-wrap: break-word;'>32.1%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>0.5B</td><td style='text-align: center; word-wrap: break-word;'>4096</td><td style='text-align: center; word-wrap: break-word;'>36.9%</td><td style='text-align: center; word-wrap: break-word;'>72.3%</td><td style='text-align: center; word-wrap: break-word;'>79.5%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>1.5B</td><td style='text-align: center; word-wrap: break-word;'>256</td><td style='text-align: center; word-wrap: break-word;'>24.7%</td><td style='text-align: center; word-wrap: break-word;'>36.6%</td><td style='text-align: center; word-wrap: break-word;'>43.7%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>1.5B</td><td style='text-align: center; word-wrap: break-word;'>4096</td><td style='text-align: center; word-wrap: break-word;'>49.7%</td><td style='text-align: center; word-wrap: break-word;'>67.4%</td><td style='text-align: center; word-wrap: break-word;'>67.2%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>14B</td><td style='text-align: center; word-wrap: break-word;'>256</td><td style='text-align: center; word-wrap: break-word;'>47.6%</td><td style='text-align: center; word-wrap: break-word;'>63.0%</td><td style='text-align: center; word-wrap: break-word;'>59.9%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>14B</td><td style='text-align: center; word-wrap: break-word;'>4096</td><td style='text-align: center; word-wrap: break-word;'>59.1%</td><td style='text-align: center; word-wrap: break-word;'>65.4%</td><td style='text-align: center; word-wrap: break-word;'>66.1%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>72B</td><td style='text-align: center; word-wrap: break-word;'>256</td><td style='text-align: center; word-wrap: break-word;'>56.0%</td><td style='text-align: center; word-wrap: break-word;'>65.9%</td><td style='text-align: center; word-wrap: break-word;'>70.0%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>72B</td><td style='text-align: center; word-wrap: break-word;'>4096</td><td style='text-align: center; word-wrap: break-word;'>65.2%</td><td style='text-align: center; word-wrap: break-word;'>64.6%</td><td style='text-align: center; word-wrap: break-word;'>64.6%</td></tr></table>
+| Model | M | Baseline | Kernel-1 | Kernel-2 |
+| --- | --- | --- | --- | --- |
+| 0.5B | 256 | 13.0% | 31.4% | 32.1% |
+| 0.5B | 4096 | 36.9% | 72.3% | 79.5% |
+| 1.5B | 256 | 24.7% | 36.6% | 43.7% |
+| 1.5B | 4096 | 49.7% | 67.4% | 67.2% |
+| 14B | 256 | 47.6% | 63.0% | 59.9% |
+| 14B | 4096 | 59.1% | 65.4% | 66.1% |
+| 72B | 256 | 56.0% | 65.9% | 70.0% |
+| 72B | 4096 | 65.2% | 64.6% | 64.6% |
 
 Arithmetic Intensity Shift. Fusion increases arithmetic intensity by eliminating  $ 4 \times M \times N \times 2 $ bytes of intermediate traffic. Table 3 quantifies this shift across all model sizes. The increase ranges from 6.1% (72B,  $ M = 256 $) to 246.7% (0.5B,  $ M = 4096 $), with larger relative gains for small models where intermediate tensor size ( $ M \times N $) is large relative to weight matrices ( $ K \times N $).
 
@@ -332,16 +332,16 @@ Gap vs. Fused Kernels. At small batch sizes where our kernels achieve  $ 2.0-2.5
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//625ba419-10d7-4655-8a72-0e31f47b1640/markdown_2/imgs/img_in_chart_box_220_165_1002_656.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A04Z%2F-1%2F%2F1b653905256e5670f9e2f2ba30902176e26c5cf418f96eda17ae164c3724e6bb" alt="Image" width="63%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 7: H100 roofline plot showing baseline (circles) and fused kernel (triangles) operating points. Fusion shifts configurations rightward (higher arithmetic intensity) and upward (higher achieved TFLOPS). The largest speedups occur where baseline is memory-bound but fused kernels operate compute-bound.</div> </div>
-
+*Figure 7: H100 roofline plot showing baseline (circles) and fused kernel (triangles) operating points. Fusion shifts configurations rightward (higher arithmetic intensity) and upward (higher achieved TFLOPS). The largest speedups occur where baseline is memory-bound but fused kernels operate compute-bound.*
 
 <div style="text-align: center;"><div style="text-align: center;">Table 5: torch.compile (max-autotune) performance relative to eager PyTorch. Values <1.0 indicate slowdown. The compiler cannot fuse separate GeMMs with different weight matrices.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>M=256</td><td style='text-align: center; word-wrap: break-word;'>M=512</td><td style='text-align: center; word-wrap: break-word;'>M=1024</td><td style='text-align: center; word-wrap: break-word;'>M=2048</td><td style='text-align: center; word-wrap: break-word;'>M=4096</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>0.5B</td><td style='text-align: center; word-wrap: break-word;'>0.44 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.48 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.54 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.68 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.84 $ \times $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>1.5B</td><td style='text-align: center; word-wrap: break-word;'>0.38 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.47 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.62 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.77 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.90 $ \times $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>14B</td><td style='text-align: center; word-wrap: break-word;'>0.36 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.50 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.69 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.84 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.94 $ \times $</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>72B</td><td style='text-align: center; word-wrap: break-word;'>0.34 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.52 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.71 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.81 $ \times $</td><td style='text-align: center; word-wrap: break-word;'>0.91 $ \times $</td></tr></table>
+| Model | M=256 | M=512 | M=1024 | M=2048 | M=4096 |
+| --- | --- | --- | --- | --- | --- |
+| 0.5B | 0.44 $ \times $ | 0.48 $ \times $ | 0.54 $ \times $ | 0.68 $ \times $ | 0.84 $ \times $ |
+| 1.5B | 0.38 $ \times $ | 0.47 $ \times $ | 0.62 $ \times $ | 0.77 $ \times $ | 0.90 $ \times $ |
+| 14B | 0.36 $ \times $ | 0.50 $ \times $ | 0.69 $ \times $ | 0.84 $ \times $ | 0.94 $ \times $ |
+| 72B | 0.34 $ \times $ | 0.52 $ \times $ | 0.71 $ \times $ | 0.81 $ \times $ | 0.91 $ \times $ |
 
 ## 6 Discussion
 
@@ -357,16 +357,16 @@ Memory savings is the dominant driver. For 0.5B, fusion efficiency is near 100%,
 
 <div style="text-align: center;"><div style="text-align: center;">Table 6: Fusion efficiency (%) by model. Values near 100% indicate memory savings fully explains the speedup; >100% indicates additional compute overlap benefit; <100% indicates compute overhead partially offsetting memory savings.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>Kernel-1 Avg.</td><td style='text-align: center; word-wrap: break-word;'>Kernel-2 Avg.</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 0.5B</td><td style='text-align: center; word-wrap: break-word;'>98.8%</td><td style='text-align: center; word-wrap: break-word;'>107.4%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 1.5B</td><td style='text-align: center; word-wrap: break-word;'>77.9%</td><td style='text-align: center; word-wrap: break-word;'>90.7%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 14B</td><td style='text-align: center; word-wrap: break-word;'>69.3%</td><td style='text-align: center; word-wrap: break-word;'>76.2%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Qwen-2.5 72B</td><td style='text-align: center; word-wrap: break-word;'>69.0%</td><td style='text-align: center; word-wrap: break-word;'>76.9%</td></tr></table>
+| Model | Kernel-1 Avg. | Kernel-2 Avg. |
+| --- | --- | --- |
+| Qwen-2.5 0.5B | 98.8% | 107.4% |
+| Qwen-2.5 1.5B | 77.9% | 90.7% |
+| Qwen-2.5 14B | 69.3% | 76.2% |
+| Qwen-2.5 72B | 69.0% | 76.9% |
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//625ba419-10d7-4655-8a72-0e31f47b1640/markdown_3/imgs/img_in_chart_box_218_381_1008_931.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-08-17T03%3A03%3A05Z%2F-1%2F%2F62ec2593030fda0ae7e05679e14762b457eb9f8ce952f155cf49e6f7e33f3575" alt="Image" width="64%" /></div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 8: Ablation decomposing fusion benefit into memory savings (blue) and compute overlap/overhead (orange). Memory traffic elimination dominates for small models; compute overhead increasingly offsets gains for larger models.</div> </div>
-
+*Figure 8: Ablation decomposing fusion benefit into memory savings (blue) and compute overlap/overhead (orange). Memory traffic elimination dominates for small models; compute overhead increasingly offsets gains for larger models.*
 
 Kernel-2 achieves super-linear efficiency. On several configurations (0.5B at  $ M = 512-4096 $, 1.5B at  $ M = 256 $), Kernel-2 achieves >100% efficiency. This “extra” benefit comes from the interleaved store design: SwiGLU computation overlaps with TMA stores, providing genuine compute-store overlap beyond pure memory elimination.
 
@@ -380,10 +380,10 @@ The monotonic decrease in speedup from  $ 2.47 \times (0.5\mathrm{B}) $ to  $ \s
 
 <div style="text-align: center;"><div style="text-align: center;">Table 7: Numerical comparison against FP32 reference. Mismatch rate counts elements with >1% relative error. Fused kernels achieve zero mismatches while PyTorch cuBLAS has 4.5–11% error rate.</div> </div>
 
-
-
-
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Metric</td><td style='text-align: center; word-wrap: break-word;'>Kernel-1</td><td style='text-align: center; word-wrap: break-word;'>Kernel-2</td><td style='text-align: center; word-wrap: break-word;'>PyTorch cuBLAS</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Mismatches (&gt;1% rel. err.)</td><td style='text-align: center; word-wrap: break-word;'>0%</td><td style='text-align: center; word-wrap: break-word;'>0%</td><td style='text-align: center; word-wrap: break-word;'>4.5-11.0%</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>Mean relative error</td><td style='text-align: center; word-wrap: break-word;'>&lt;0.01%</td><td style='text-align: center; word-wrap: break-word;'>0% (bit-exact)</td><td style='text-align: center; word-wrap: break-word;'>0.39-0.55%</td></tr></table>
+| Metric | Kernel-1 | Kernel-2 | PyTorch cuBLAS |
+| --- | --- | --- | --- |
+| Mismatches (>1% rel. err.) | 0% | 0% | 4.5-11.0% |
+| Mean relative error | <0.01% | 0% (bit-exact) | 0.39-0.55% |
 
 2. Baseline arithmetic intensity increases: Large models have  $ K \times N $ weights that dominate total memory traffic. The intermediate tensors  $ (M \times N) $ become a smaller fraction of total bytes moved, reducing the relative impact of eliminating them.
 
