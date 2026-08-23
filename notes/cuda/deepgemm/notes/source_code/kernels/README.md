@@ -1,5 +1,17 @@
 # Kernels 源码导读
 
+## SM90 BF16 GEMM（建议先于 FP8 读）
+
+与 fast.cu 骨架最接近的 DeepGEMM kernel。先把控制流走通，再进下面的 FP8 1D2D。
+
+| 篇 | 文档 | 源码 |
+|----|------|------|
+| 08 | [08-sm90-bf16-gemm-flow.md](./08-sm90-bf16-gemm-flow.md) | `sm90_bf16_gemm.cuh` 整体流程 |
+
+对照：[deep_gemm_sm90_bf16_vs_fast_cu.md](../../../deep_gemm_sm90_bf16_vs_fast_cu.md)
+
+---
+
 ## 横切背景（01–03）
 
 | 篇 | 文档 | 说明 |
