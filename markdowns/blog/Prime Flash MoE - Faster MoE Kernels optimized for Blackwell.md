@@ -1,6 +1,7 @@
 # Prime Flash MoE - Faster MoE Kernels optimized for Blackwell
 
-> Source: https://www.primeintellect.ai/blog/prime-flash-moe  
+> Source: https://www.primeintellect.ai/blog/prime-flash-moe
+> Code: https://github.com/PrimeIntellect-ai/prime-flash-moe
 > Author: Mario Sieg  
 > Date: Aug 13th, 2026 · Research
 
