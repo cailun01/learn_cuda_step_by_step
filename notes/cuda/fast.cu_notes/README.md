@@ -18,7 +18,7 @@ OCR 原文：[`markdowns/blog/Outperforming cuBLAS on H100_ a Worklog.pdf_by_Pad
 | 文件 | 对应源码 |
 | --- | --- |
 | [kernel2_README.md](docs/kernel2_README.md) | `examples/matmul/matmul_2.cuh`（Kernel 2 总入口；含[开发者拼装示范](docs/kernel2_developer_path.md)） |
-| [kernel3_larger_tiles.md](docs/kernel3_larger_tiles.md) | `examples/matmul/matmul_3.cuh` |
+| [kernel3_larger_tiles.md](docs/kernel3_larger_tiles.md) | `examples/matmul/matmul_3.cuh`（走读；开发者拼装见 [kernel3_developer_path.md](docs/kernel3_developer_path.md)） |
 | [kernel4_hiding_load_latency.md](docs/kernel4_hiding_load_latency.md) | `examples/matmul/matmul_4.cuh` |
 | [kernel5_larger_tile_regs.md](docs/kernel5_larger_tile_regs.md) | `examples/matmul/matmul_5.cuh` |
 | [kernel6_hiding_store_latency.md](docs/kernel6_hiding_store_latency.md) | `examples/matmul/matmul_6.cuh` |

@@ -1,5 +1,8 @@
-# DeepGemm 
-所用的cute或cutlass的API，在其他代码库是否也用到了，是如何使用的，其他代码是否有讲解。
+# DeepGemm
+
+与 fast.cu 优化对照：[deep_gemm_sm90_bf16_vs_fast_cu.md](deep_gemm_sm90_bf16_vs_fast_cu.md)
+
+所用的 cute 或 cutlass 的 API，在其他代码库是否也用到了，是如何使用的，其他代码是否有讲解。
 
 
 # API

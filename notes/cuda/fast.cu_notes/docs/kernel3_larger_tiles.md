@@ -4,7 +4,8 @@
 对照基线：[`examples/matmul/matmul_2.cuh`](../examples/matmul/matmul_2.cuh)  
 Blog：[Outperforming cuBLAS on H100](https://cudaforfun.substack.com/p/outperforming-cublas-on-h100-a-worklog) → **Kernel 3: Handling larger output tiles**  
 本地 OCR 副本（可选）：`learn_cuda_step_by_step/markdowns/blog/Outperforming cuBLAS on H100_ a Worklog.pdf_by_PaddleOCR-VL-1.6.md`（约 285–344 行）  
-Kernel 2 笔记入口：[kernel2_README.md](kernel2_README.md)
+Kernel 2 笔记入口：[kernel2_README.md](kernel2_README.md)  
+开发者拼装（从 Kernel 2 放大 tile）：[kernel3_developer_path.md](kernel3_developer_path.md)
 
 术语：**warp-group** = 协作发起一条 `wgmma` 的 **128 个线程**（4 个 warp）。下文不用缩写「WG」。  
 代码里的 `wg_idx` / `B_WG_M` 是源码标识符（warp-group 下标 / 每个 warp-group 负责的 M 高度），保留原名。
@@ -13,6 +14,7 @@ Kernel 2 笔记入口：[kernel2_README.md](kernel2_README.md)
 
 | 你想… | 看哪 |
 | --- | --- |
+| 按「作者怎么造」读 | [kernel3_developer_path.md](kernel3_developer_path.md) |
 | 算法差在哪（大 tile / wgmma / 循环） | §一句话 → §相对 Kernel 2 → §Blog → §Compute / Store |
 | TMA / grid / 寄存器代价 | §相对 Kernel 2 表；§TMA 也跟着变大；§数据量直觉 |
 | Profiling 和 blog 是否一样 | §Profiling |
@@ -261,10 +263,11 @@ TMA / barrier / `cde::` / tensor map API 与 Kernel 2 **相同**。Kernel 3 多�
 
 ## 阅读顺序建议
 
-1. 本文主线（差分 → TMA → Compute/Store → 数据量）  
-2. 动态 SMEM / `extern` 细节 → [附录 A](#附录-a动态-smem详解)  
-3. TMA / barrier / wgmma 基础 → [kernel2_README.md](kernel2_README.md)  
-4. 下一步（藏 Load）→ Blog Kernel 4 / `matmul_4.cuh`
+1. （可选）[developer_path](kernel3_developer_path.md)：增量目标 → 形状 → 焊装  
+2. 本文主线（差分 → TMA → Compute/Store → 数据量）  
+3. 动态 SMEM / `extern` 细节 → [附录 A](#附录-a动态-smem详解)  
+4. TMA / barrier / wgmma 基础 → [kernel2_README.md](kernel2_README.md)  
+5. 下一步（藏 Load）→ Blog Kernel 4 / `matmul_4.cuh`
 
 ---
 
