@@ -8,7 +8,7 @@ Pipeline parallelism is a key technique for training large language models withi
 
 ## 1. Introduction
 
-After the advent of the Transformer architecture (Vaswani et al., 2017), there has been a dramatic increase in the size of language models (Brown et al., 2020; Smith et al., 2022; Zhang et al., 2022; Chowdhery et al., 2022; Ouyang et al., 2022; Thoppilan et al., 2022; OpenAI, 2023). These models show astonishing results in a wide range of applications by exploiting more than a hundred billion parameters. Such
+After the advent of the Transformer architecture (Vaswani et al., 2017), there has been a dramatic increase in the size of language models (Brown et al., 2020; Smith et al., 2022; Zhang et al., 2022; Chowdhery et al., 2022; Ouyang et al., 2022; Thoppilan et al., 2022; OpenAI, 2023). These models show astonishing results in a wide range of applications by exploiting more than a hundred billion parameters. Such an overwhelming number of parameters incurs high memory pressure, making large language model (LLM) training challenging. When training a model in mixed precision (Micikevicius et al., 2017) with the Adam (Kingma & Ba, 2014) optimizer, we need 20 bytes of memory for each model parameter (Smith et al., 2022). Hence, training a GPT-3 175B model needs more than 3,000 GiB to store the model parameters and optimizer states. Yet, no GPU exists whose memory capacity satisfies the requirement.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2e63bedc-b6ea-42e7-9fd8-a0512993ff46/markdown_0/imgs/img_in_image_box_652_384_1037_665.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-07-28T09%3A36%3A11Z%2F-1%2F%2Fc5a3a15a2d4a686c25a6443e10b37b8a46f2dabd09f6e6d5bb6d608e503b67ce" alt="Image" width="31%" /></div>
 
@@ -16,11 +16,7 @@ After the advent of the Transformer architecture (Vaswani et al., 2017), there h
 <div style="text-align: center;"><div style="text-align: center;">Figure 1. An illustration of how BPIPE deals with a memory imbalance problem. With the 1F1B pipeline schedule (left), the memory requirement of an earlier pipeline stage could exceed the memory capacity of a GPU. In that case, training is not feasible even if the total aggregated memory is sufficient for the memory requirement. BPIPE (right) balances the imbalanced memory requirement by transferring intermediate activations between earlier and later stages.</div> </div>
 
 
-an overwhelming number of parameters incurs high memory pressure, making large language model (LLM) training challenging. When training a model in mixed precision (Micikevicius et al., 2017) with the Adam (Kingma & Ba, 2014) optimizer, we need 20 bytes of memory for each model parameter (Smith et al., 2022). Hence, training a GPT-3 175B model needs more than 3,000 GiB to store the model parameters and optimizer states. Yet, no GPU exists whose memory capacity satisfies the requirement.
-
-A few methods, such as model parallelism and activation recomputation (Griewank & Walther, 2000; Kirisame et al., 2021), alleviate the memory pressure to satisfy the requirement. Model parallelism partitions the model parameters and optimize states across multiple GPUs so that each GPU stores a subset of the model parameters. It is further classified into tensor parallelism (Shazeer et al., 2018; Shoeybi et al., 2019) and pipeline parallelism (Huang et al., 2019), where tensor parallelism splits the operations across GPUs and pipeline parallelism splits the layers across GPUs. On the other hand, activation recomputation releases intermediate activations from memory right after forward computation.
-
-attention and recomputes them during backward computation. Since model parallelism and activation recomputation add communication or computation overhead, how we configure them affects training performance significantly. Therefore, finding the configuration that achieves maximum performance and then scaling up training with data parallelism is essential for efficient LLM training.
+A few methods, such as model parallelism and activation recomputation (Griewank & Walther, 2000; Kirisame et al., 2021), alleviate the memory pressure to satisfy the requirement. Model parallelism partitions the model parameters and optimize states across multiple GPUs so that each GPU stores a subset of the model parameters. It is further classified into tensor parallelism (Shazeer et al., 2018; Shoeybi et al., 2019) and pipeline parallelism (Huang et al., 2019), where tensor parallelism splits the operations across GPUs and pipeline parallelism splits the layers across GPUs. On the other hand, activation recomputation releases intermediate activations from memory right after forward computation and recomputes them during backward computation. Since model parallelism and activation recomputation add communication or computation overhead, how we configure them affects training performance significantly. Therefore, finding the configuration that achieves maximum performance and then scaling up training with data parallelism is essential for efficient LLM training.
 
 However, due to its nature, pipeline parallelism could hinder finding the optimal configuration. Unlike tensor parallelism, pipeline parallelism assigns each GPU to handle a separate pipeline stage that computes different layers in a model. Accordingly, each pipeline stage has data dependency on others and results in computation stalls until the required data have arrived, commonly known as a pipeline bubble. To minimize the bubble, a 1F1B (one-forward and one-backward) pipeline schedule (Narayanan et al., 2019; Fan et al., 2021) splits an input batch into micro-batches and processes forward computation and backward computation alternately. In order to saturate all pipeline stages, earlier stages should reserve more memory for computing more forward micro-batches than later stages. Consequently, a memory imbalance exists across the pipeline stages, and executing the model fails if the earlier stages run out of memory, as illustrated in Figure 1.
 
@@ -29,11 +25,6 @@ Our key observation is that the later stages cannot utilize the same amount of G
 To this end, we propose BPIPE, a memory-balanced pipeline parallelism approach with an activation balancing method to resolve the memory imbalance. While training, BPIPE flattens the memory usage of pipeline stages by transferring activations between earlier and later stages. We propose a transfer scheduling algorithm to minimize the number of transfers while preserving the computation correctness. Furthermore, we design a pair-adjacent stage assignment to make transfers not affect the training time. As a result, BPIPE achieves a balanced GPU memory usage and facilitates efficient LLM training.
 
 We have implemented BPIPE on Megatron-LM (Korthikanti et al., 2022). Our evaluation on six HPE Apollo 6500 8-GPU A100 nodes with 800 Gbps cross-node bandwidth shows that BPIPE can accelerate training GPT-3 96B and GPT-3 134B models by 1.25x-2.17x by executing more efficient training configurations with fewer recomputations and larger micro-batch sizes.
-
-<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2e63bedc-b6ea-42e7-9fd8-a0512993ff46/markdown_1/imgs/img_in_image_box_609_126_1085_295.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-07-28T09%3A36%3A11Z%2F-1%2F%2Fb08dfb687f88161f0b8e488da76e157162300f2beb96ad9e98fe369624654abb" alt="Image" width="38%" /></div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">Figure 2. An illustration of a 4-way 1F1B pipeline schedule with eight micro-batches. The memory pressure of each pipeline stage increases during the warmup phase, stays constant at the steady phase, and decreases within the cooldown phase. After the cooldown phase, parameters are updated with accumulated gradients of each micro-batch. A number in either forward or backward denotes the micro-batch index.</div> </div>
 
 
 ## 2. Background & Motivation
@@ -46,15 +37,18 @@ On the contrary, pipeline parallelism partitions the layers of a model into mult
 
 However, increasing the degree of pipeline parallelism yields a memory imbalance problem between pipeline stages. Using the 1F1B pipeline schedule, as illustrated in Figure 2, the first stage has to store activations as many micro-batches as the pipeline parallelism degree during the warmup phase. For the other stages, the number of micro-batches in the warmup phase decreases linearly, so the last stage holds activations of a single micro-batch. Consequently, the imbalance of memory usage exists across the pipeline stages, and its magnitude amplifies with an escalation in the pipeline parallelism degree.
 
-Figure 3 shows the memory usage of each pipeline stage when training a GPT-3 13B (Brown et al., 2020) model
+<div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2e63bedc-b6ea-42e7-9fd8-a0512993ff46/markdown_1/imgs/img_in_image_box_609_126_1085_295.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-07-28T09%3A36%3A11Z%2F-1%2F%2Fb08dfb687f88161f0b8e488da76e157162300f2beb96ad9e98fe369624654abb" alt="Image" width="38%" /></div>
+
+
+<div style="text-align: center;"><div style="text-align: center;">Figure 2. An illustration of a 4-way 1F1B pipeline schedule with eight micro-batches. The memory pressure of each pipeline stage increases during the warmup phase, stays constant at the steady phase, and decreases within the cooldown phase. After the cooldown phase, parameters are updated with accumulated gradients of each micro-batch. A number in either forward or backward denotes the micro-batch index.</div> </div>
+
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//2e63bedc-b6ea-42e7-9fd8-a0512993ff46/markdown_2/imgs/img_in_chart_box_111_139_573_391.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-07-28T09%3A36%3A12Z%2F-1%2F%2F5149cac3476a410d78434b5e19be3da299e4744245dc99d72f5f52eaf43ac820" alt="Image" width="37%" /></div>
 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 3. Memory imbalance among pipeline stages when training a GPT-3 13B model with 8-way pipeline parallelism. The microbatch size is 1, and recomputation is not applied. The memory difference between the first and last stages is 37 GiB.</div> </div>
 
-
-with 8-way pipeline parallelism using 8 NVIDIA A100 80 GiB GPUs. In 8-way pipeline parallelism, the first stage computes eight micro-batches during the warmup phase. Therefore, the difference in the number of micro-batches between stage 0 and stage 7 is seven, causing a 37 GiB memory imbalance. In other words, stage 7 only utilizes up to half of the memory due to the imbalance. Even worse, attempting to accelerate training by utilizing the unused memory of the last pipeline stage (e.g., increasing the micro-batch size) might fail because the first stage no longer has enough memory.
+Figure 3 shows the memory usage of each pipeline stage when training a GPT-3 13B (Brown et al., 2020) model with 8-way pipeline parallelism using 8 NVIDIA A100 80 GiB GPUs. In 8-way pipeline parallelism, the first stage computes eight micro-batches during the warmup phase. Therefore, the difference in the number of micro-batches between stage 0 and stage 7 is seven, causing a 37 GiB memory imbalance. In other words, stage 7 only utilizes up to half of the memory due to the imbalance. Even worse, attempting to accelerate training by utilizing the unused memory of the last pipeline stage (e.g., increasing the micro-batch size) might fail because the first stage no longer has enough memory.
 
 Asymmetric partitioning of the pipeline stage (i.e., later stages contain more layers than earlier stages) might eliminate the imbalance, but it incurs inefficiency because the pipeline latency is minimized when each pipeline stage has the same computation time (Narayanan et al., 2019; Fan et al., 2021; Li et al., 2021b; Zheng et al., 2022). Alternatively, Chimera (Li & Hoefler, 2021) relieves the imbalance by replicating model parameters so that each GPU holds two pipeline stages. However, since replicating model parameters doubles the memory usage, the overall memory usage increases for the same pipeline degree. To the best of our knowledge, BPIPE is the first work that speeds up training LLMs by addressing the memory imbalance with smart activation transfer across GPUs.
 
@@ -104,65 +98,37 @@ The memory objective implies that BPIPE does not trigger any transfer of activat
 
 To achieve the memory objective, we propose a transfer scheduling algorithm. The algorithm gets a pipeline parallelism degree $p$, a pipeline stage $s$ of an evictor, the number of micro-batches $m$, and a computation schedule $C$ of 1F1B pipeline as inputs and returns a transfer schedule $T$ for stage $s$. A computation schedule is an array of computation decisions. Each computation decision $C_i$ comprises the type of computation made and the index of the micro-batch being processed. For example, $C$ of pipeline stage 0 in Figure 4 has 22 computation decisions, including pipeline bubbles. $C_0$ has 0 as a micro-batch index with a FORWARD computation type, $C_9$ has 1 as a micro-batch index with a BACKWARD computation type, and $C_{18}$ has an empty micro-batch index because the computation type of $C_{18}$ is a BUBBLE.
 
-Algorithm 1 describes the details of scheduling for the given inputs. The algorithm traverses the computation schedule, deciding when to evict or load. Within the warmup phase,  $ n\_evict $ micro-batches are evicted to make  $ \mu(s) $ equal to  $ \mu_{opt} $ (lines 9-13). When the algorithm encounters a BACKWARD type computation decision at i and finds that the micro-batch required to compute the backward (i.e.,  $ C_{i}.idx $) has been evicted, it loads the micro-batch at i - 1 (lines 14-18). However, this load would make  $ \mu(s) $ exceed  $ \mu_{opt} $ if  $ C_{i} $ belongs to the steady phase. In other words, when  $ C_{i-1} $ is a FORWARD type, both  $ C_{i-1} $ and the load at i - 1 increase  $ \mu(s) $ so that  $ \mu(s) $ exceeds  $ \mu_{opt} $. The algorithm prevents it by evicting an additional micro-batch that will be needed at the furthest future at i - 2, whose index is  $ C_{i-3}.idx $ (lines 19-23). On the other hand, if  $ C_{i} $ belongs to the cooldown phase,  $ C_{i-1} $ is the BUBBLE type which
+Algorithm 1 describes the details of scheduling for the given inputs. The algorithm traverses the computation schedule, deciding when to evict or load. Within the warmup phase,  $ n\_evict $ micro-batches are evicted to make  $ \mu(s) $ equal to  $ \mu_{opt} $ (lines 9-13). When the algorithm encounters a BACKWARD type computation decision at i and finds that the micro-batch required to compute the backward (i.e.,  $ C_{i}.idx $) has been evicted, it loads the micro-batch at i - 1 (lines 14-18). However, this load would make  $ \mu(s) $ exceed  $ \mu_{opt} $ if  $ C_{i} $ belongs to the steady phase. In other words, when  $ C_{i-1} $ is a FORWARD type, both  $ C_{i-1} $ and the load at i - 1 increase  $ \mu(s) $ so that  $ \mu(s) $ exceeds  $ \mu_{opt} $. The algorithm prevents it by evicting an additional micro-batch that will be needed at the furthest future at i - 2, whose index is  $ C_{i-3}.idx $ (lines 19-23). On the other hand, if  $ C_{i} $ belongs to the cooldown phase,  $ C_{i-1} $ is the BUBBLE type which does not increase  $ \mu(s) $. Thus,  $ \mu(s) $ does not exceed  $ \mu_{opt} $, and the algorithm does not evict an additional micro-batch.
 
-Algorithm 1 Transfer Scheduling Algorithm
+**Algorithm 1** Transfer Scheduling Algorithm
 
-1: Input: $p, s, m$, 1F1B computation schedule $C$
-
-2: Output: transfer schedule $T$
-
-3: $\mu_{opt} \leftarrow \lceil \frac{p+2}{2} \rceil$
-
-4: $n\_evict \leftarrow \min(p-s, m) - \mu_{opt}$
-
-5: evicted $\leftarrow \emptyset$
-
-6: $T_i \leftarrow \text{None}^{\forall 0} \leq i < |C|$
-
-7: for $i = 0$ to $|C| - 1$ do
-
-8:     if $C_{i,\text{type}} = \text{FORWARD}$ then
-
-9:         if $\mu_{opt} - 1 \leq C_{i,\text{text_type}} < \mu_{opt} - 1 + n\_evict$ then
-
-10:        /* warmup phase */
-
-11:        $T_i \leftarrow \text{Evict}(C_{i-1,\text{text_type}}) \in \cup \{C_{i-1,\text{text_type}}\}$
-
-12:        evicted $\leftarrow \text{evicted} \cup \{C_{i-1,\text{text_type}}\}$
-
-13:     end if
-
-14:     else if $C_{i,\text{type}} = \text{BACKWARD}$ then
-
-15:        /* steady or cooldown phase */
-
-16:     if $C_{i,\text{text_type}} \in \text{evicted}$ then
-
-17:        $T_{i-1} \leftarrow \text{Load}(C_{i,\text{text_type}}) \in \cup \{C_{i,\text{text_type}}\}$
-
-18:        evicted $\leftarrow \text{evicted} \setminus \{C_{i,\text{text_type}}\}$
-
-19:        if $C_{i-1,\text{type}} = \text{FORWARD}$ then
-
-20:            /* steady phase */
-
-21:            /* evict to keep $\mu(s) \leq \mu_{opt}$ */
-
-22:        $T_{i-2} \leftarrow \text{Evict}(C_{i-3,\text{text_type}}) \in \cup \{C_{i-3,\text{text_type}}\}$
-
-23:        evicted $\leftarrow \text{evicted} \cup \{C_{i-3,\text{text_type}}\}$
-
-24:     end if
-
-25:     end if
-
-26: end if
-
-27: end for
-
-does not increase  $ \mu(s) $. Thus,  $ \mu(s) $ does not exceed  $ \mu_{opt} $, and the algorithm does not evict an additional micro-batch.
+1. **Input:** $p$, $s$, $m$, 1F1B computation schedule $C$
+2. **Output:** transfer schedule $T$
+3. $\mu_{\mathrm{opt}} \leftarrow \lceil \frac{p+2}{2} \rceil$
+4. $n\_\mathrm{evict} \leftarrow \min(p - s, m) - \mu_{\mathrm{opt}}$
+5. $\mathrm{evicted} \leftarrow \emptyset$
+6. $T_i \leftarrow \mathrm{None} \quad \forall\, 0 \le i < |C|$
+7. **for** $i = 0$ **to** $|C| - 1$ **do**
+8. &nbsp;&nbsp;**if** $C_i.\mathrm{type} = \mathrm{FORWARD}$ **then**
+9. &nbsp;&nbsp;&nbsp;&nbsp;**if** $\mu_{\mathrm{opt}} - 1 \le C_i.\mathrm{idx} < \mu_{\mathrm{opt}} - 1 + n\_\mathrm{evict}$ **then**
+10. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/* warmup phase */
+11. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;$T_i \leftarrow \mathrm{Evict}(C_{i-1}.\mathrm{idx})$
+12. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;$\mathrm{evicted} \leftarrow \mathrm{evicted} \cup \{C_{i-1}.\mathrm{idx}\}$
+13. &nbsp;&nbsp;&nbsp;&nbsp;**end if**
+14. &nbsp;&nbsp;**else if** $C_i.\mathrm{type} = \mathrm{BACKWARD}$ **then**
+15. &nbsp;&nbsp;&nbsp;&nbsp;/* steady or cooldown phase */
+16. &nbsp;&nbsp;&nbsp;&nbsp;**if** $C_i.\mathrm{idx} \in \mathrm{evicted}$ **then**
+17. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;$T_{i-1} \leftarrow \mathrm{Load}(C_i.\mathrm{idx})$
+18. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;$\mathrm{evicted} \leftarrow \mathrm{evicted} \setminus \{C_i.\mathrm{idx}\}$
+19. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;**if** $C_{i-1}.\mathrm{type} = \mathrm{FORWARD}$ **then**
+20. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/* steady phase */
+21. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/* evict to keep $\mu(s) \le \mu_{\mathrm{opt}}$ */
+22. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;$T_{i-2} \leftarrow \mathrm{Evict}(C_{i-3}.\mathrm{idx})$
+23. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;$\mathrm{evicted} \leftarrow \mathrm{evicted} \cup \{C_{i-3}.\mathrm{idx}\}$
+24. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;**end if**
+25. &nbsp;&nbsp;&nbsp;&nbsp;**end if**
+26. &nbsp;&nbsp;**end if**
+27. **end for**
 
 The generated transfer schedule  $ T $ contains an array of transfer decisions that interleaved with the 1F1B computation schedule. While processing the 1F1B schedule, BPIPE simultaneously processes the transfer schedule. BPIPE evicts the saved activations of the  $ j $-th micro-batch if  $ T_i $ is  $ Evict(j) $ and loads them if  $ T_i $ is  $ Load(j) $. When  $ T_i $ is None, a default decision in line 6, BPIPE does not process any transfer.
 
@@ -208,17 +174,19 @@ When pipeline parallelism is used with either tensor or data parallelism, the pa
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>L</td><td style='text-align: center; word-wrap: break-word;'>D</td><td style='text-align: center; word-wrap: break-word;'>H</td><td style='text-align: center; word-wrap: break-word;'>G</td><td style='text-align: center; word-wrap: break-word;'>B</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3 13B</td><td style='text-align: center; word-wrap: break-word;'>40</td><td style='text-align: center; word-wrap: break-word;'>5120</td><td style='text-align: center; word-wrap: break-word;'>40</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>32</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3 96B</td><td style='text-align: center; word-wrap: break-word;'>80</td><td style='text-align: center; word-wrap: break-word;'>9984</td><td style='text-align: center; word-wrap: break-word;'>104</td><td style='text-align: center; word-wrap: break-word;'>32</td><td style='text-align: center; word-wrap: break-word;'>128</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3 134B</td><td style='text-align: center; word-wrap: break-word;'>84</td><td style='text-align: center; word-wrap: break-word;'>11520</td><td style='text-align: center; word-wrap: break-word;'>120</td><td style='text-align: center; word-wrap: break-word;'>48</td><td style='text-align: center; word-wrap: break-word;'>192</td></tr></table>
+| Model | $L$ | $D$ | $H$ | $G$ | $B$ |
+|-------|-----|-----|-----|-----|-----|
+| GPT-3 13B | 40 | 5120 | 40 | 8 | 32 |
+| GPT-3 96B | 80 | 9984 | 104 | 32 | 128 |
+| GPT-3 134B | 84 | 11520 | 120 | 48 | 192 |
 
 ## 4. Evaluation
 
 To evaluate BPIPE, we ask the following questions.
 
-• Does BPIPE facilitate faster training of large language models? ( $ § 4.2 $)
-
-• Does BPIPE flatten the memory usage of each pipeline stage? ( $ §\ 4.3 $)
-
-• Does BPIPE efficiently evict and load activations without performance degradation? ( $ §\ 4.4 $)
+- Does BPIPE facilitate faster training of large language models? ( $ § 4.2 $)
+- Does BPIPE flatten the memory usage of each pipeline stage? ( $ §\ 4.3 $)
+- Does BPIPE efficiently evict and load activations without performance degradation? ( $ §\ 4.4 $)
 
 ### 4.1. Implementation and Environment Setup
 
@@ -235,7 +203,29 @@ To evaluate whether BPIPE can accelerate training, we find the fastest configura
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td rowspan="2">Model</td><td colspan="3">Model Parallelism</td><td rowspan="2">mb</td><td rowspan="2">Recompute scope</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>ID</td><td style='text-align: center; word-wrap: break-word;'>tensor</td><td style='text-align: center; word-wrap: break-word;'>pipeline</td></tr><tr><td rowspan="12">GPT-3 96B</td><td style='text-align: center; word-wrap: break-word;'>(1)</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>16</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(2)</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>1,2</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(3)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(4)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2,4</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(5)</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>16</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2,4</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(6)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>1,2</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4,8</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(7)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>1,2</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4,8</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td rowspan="9">GPT-3 134B</td><td style='text-align: center; word-wrap: break-word;'>(1)</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>12</td><td style='text-align: center; word-wrap: break-word;'>1,2</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(2)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>6</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2,4</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(3)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>3</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2,4</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(4)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>12</td><td style='text-align: center; word-wrap: break-word;'>1,2</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(5)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>6</td><td style='text-align: center; word-wrap: break-word;'>1,2</td><td style='text-align: center; word-wrap: break-word;'>attention</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4,8</td><td style='text-align: center; word-wrap: break-word;'>layer</td></tr></table>
+| Model | ID | tensor | pipeline | mb | Recompute scope |
+|-------|----|--------|----------|----|-----------------|
+| GPT-3 96B | (1) | 1 | 16 | 1 | layer |
+| | (2) | 2 | 8 | 1,2 | layer |
+| | (3) | 4 | 4 | 1 | attention |
+| | | | | 2 | layer |
+| | (4) | 8 | 2 | 1 | attention |
+| | | | | 2,4 | layer |
+| | (5) | 2 | 16 | 1 | attention |
+| | | | | 2,4 | layer |
+| | (6) | 4 | 8 | 1,2 | attention |
+| | | | | 4,8 | layer |
+| | (7) | 8 | 4 | 1,2 | attention |
+| | | | | 4,8 | layer |
+| GPT-3 134B | (1) | 2 | 12 | 1,2 | layer |
+| | (2) | 4 | 6 | 1 | attention |
+| | | | | 2,4 | layer |
+| | (3) | 8 | 3 | 1 | attention |
+| | | | | 2,4 | layer |
+| | (4) | 4 | 12 | 1,2 | attention |
+| | | | | 4 | layer |
+| | (5) | 8 | 6 | 1,2 | attention |
+| | | | | 4,8 | layer |
 
 Megatron-LM v3 (Korthikanti et al., 2022), a state-of-the-art LLM training framework. We perform a grid search to find the best configuration as follows. In addition to the notations in Table 1, we define tensor parallelism degree as t, pipeline parallelism degree as p, data parallelism degree as d, and micro-batch size as mb. Then, the following constraints exist.
 
@@ -247,7 +237,7 @@ Megatron-LM v3 (Korthikanti et al., 2022), a state-of-the-art LLM training frame
 
 -  $ B \bmod (mb \times d) = 0 $: The total batch size should be divisible by the micro-batch size times data parallelism degree. The number of micro-batches is  $ B/(mb \times d) $.
 
-•  $ t \times d \times p = G $: Multiplication of tensor, data, and pipeline parallelism degrees should be equal to the total number of GPUs.
+-  $ t \times d \times p = G $: Multiplication of tensor, data, and pipeline parallelism degrees should be equal to the total number of GPUs.
 
 Under the constraints, we enumerate all possible tuples of  $ (t, p, d, mb) $. We evaluate them with Megatron-LM for each recomputation scope in the order of none, attention, and layer, where the none scope does not recompute any activation, the attention scope recomputes only the self-attention of the Transformer layer, which is known as the selective recomputation (Korthikanti et al., 2022), and the layer scope recomputes the entire Transformer layer. We apply early stopping when succeeding to execute with fewer recomputations because carrying out more recomputations for the same  $ (t, p, d, mb) $ is inefficient. Then, each  $ (t, p, d, mb) $ with a recomputation scope composes a single training configuration. For BPIPE, we evaluate the configurations that Megatron-LM cannot execute since the activation balancing does not accelerate training. If BPIPE fails due to the out-of-memory error, we exclude those configurations. As a result, Table 2 lists all feasible training configurations.
 
@@ -257,7 +247,7 @@ We use model FLOPS utilization (MFU) as an evaluation metric, a ratio of the obs
 
 Figure 8 presents the change in memory usage when using BPIPE. Without the activation balancing, the maximum memory usage difference between the pipeline stages is larger than 25 GiB. The model cannot be executed because the first stage runs out of memory. However, the difference sharply reduces to 10 GiB with BPIPE because BPIPE flattens the memory usage of each evictor-acceptor pair. As a result, BPIPE facilitates faster training with more efficient resource utilization, as Figure 7 shows.
 
-If the model size grows, the pipeline parallelism degree should increase because increasing the tensor parallelism degree is bounded up to the number of GPUs in a single node. Then, the memory imbalance would also increase following the pipeline parallelism degree. For example, Narayanan et al. (2021b) and Korthikanti et al. (2022) use
+If the model size grows, the pipeline parallelism degree should increase because increasing the tensor parallelism degree is bounded up to the number of GPUs in a single node. Then, the memory imbalance would also increase following the pipeline parallelism degree. For example, Narayanan et al. (2021b) and Korthikanti et al. (2022) use 64-way pipeline parallelism for scaling up GPT-3 model to 1 trillion parameters. It implies that BPIPE can dramatically flatten the memory imbalance, paving the way for more efficient training of LLMs.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//38dc0898-6914-4871-96cc-40dd0d304c31/markdown_3/imgs/img_in_chart_box_123_147_661_323.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-07-28T09%3A36%3A14Z%2F-1%2F%2Fdab222c813d07e197fbc93cb0f0048cafaaa5d78ea10a1a785acee8e6e220f9b" alt="Image" width="43%" /></div>
 
@@ -280,41 +270,44 @@ If the model size grows, the pipeline parallelism degree should increase because
 <div style="text-align: center;"><div style="text-align: center;">Figure 8. Memory usage of each pipeline stage with the activation balancing compared to without the activation balancing when training a GPT-3 134B model with configuration (4)-mb2 of Table 2. To estimate the memory usage without the activation balancing, we allow the activation balancing only for stage 0 and stage 11 since stage 0 has insufficient memory to execute.</div> </div>
 
 
-64-way pipeline parallelism for scaling up GPT-3 model to 1 trillion parameters. It implies that BPIPE can dramatically flatten the memory imbalance, paving the way for more efficient training of LLMs.
 
 We inspect the efficiency of BPIPE by comparing the iteration time before and after applying the activation balancing. Figure 9 shows the additional time cost of the activation balancing, varying the batch size from 32 to 1,024 when training a GPT-3 13B model with 8-way pipeline parallelism. The cost occupies 1.1% even when the number of micro-batches is sufficiently large.
 
 ### 4.4. Performance Analysis
-
-BPIPE achieves a low time cost by virtue of the asynchronous activation transfer. If we transfer activations synchronously, the time overhead shoots up to 11%, as Figure 9
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//38dc0898-6914-4871-96cc-40dd0d304c31/markdown_3/imgs/img_in_chart_box_615_532_1079_721.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-07-28T09%3A36%3A14Z%2F-1%2F%2Fa5c0869ead5c7a4f48fc1b0ed910174a50092433d91006d15124f0121f57ac2d" alt="Image" width="37%" /></div>
 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 9. The relative difference in iteration time with various batch sizes when training a GPT-3 13B with 8-way pipeline parallelism. No recomputation is applied, and the number of microbatches is equal to the batch size.</div> </div>
 
-
-shows. On the contrary, asynchronous transfer overlaps with the computation because the computation time takes far longer than the transfer time. The transfer overlaps even if the model size grows because the computation time increases more steeply than the transfer time, as Table 3 shows. Furthermore, the size of activations to transfer increases with fewer recomputations. However, the transfer time does not exceed the forward time even for the no recomputation, as Table 4 shows.
+BPIPE achieves a low time cost by virtue of the asynchronous activation transfer. If we transfer activations synchronously, the time overhead shoots up to 11%, as Figure 9 shows. On the contrary, asynchronous transfer overlaps with the computation because the computation time takes far longer than the transfer time. The transfer overlaps even if the model size grows because the computation time increases more steeply than the transfer time, as Table 3 shows. Furthermore, the size of activations to transfer increases with fewer recomputations. However, the transfer time does not exceed the forward time even for the no recomputation, as Table 4 shows.
 
 ## 5. Related Work
 
-Data parallelism. Data parallelism replicates model parameters and optimizer states across GPUs (Li et al., 2020). An input batch is divided into multiple mini-batches for each training step, so each GPU conducts forward-backward computation with a different mini-batch. After each GPU finishes a single training step, all GPUs carry out an all-reduce collective communication to synchronize gradients and then update the model parameters. Thereby, all GPUs always have the same parameters throughout the training. Since collective communication occurs only once in a single
+Data parallelism. Data parallelism replicates model parameters and optimizer states across GPUs (Li et al., 2020). An input batch is divided into multiple mini-batches for each training step, so each GPU conducts forward-backward computation with a different mini-batch. After each GPU finishes a single training step, all GPUs carry out an all-reduce collective communication to synchronize gradients and then update the model parameters. Thereby, all GPUs always have the same parameters throughout the training. Since collective communication occurs only once in a single training step, data parallelism is the best way to scale up training. Beyond replicating model parameters, ZeRO (Rajbhandari et al., 2020) and Fully Sharded Data Parallelism (FSDP) (Zhao et al., 2023) reduce the memory pressure by splitting optimizer states. They propose more aggressive splits, including gradients and model parameters, with more frequent collective communication.
 
 <div style="text-align: center;"><div style="text-align: center;">Table 3. Time breakdown of transfer, forward, and backward. All times are the elapsed time for processing a single micro-batch. For GPT-3 13B, 8-way pipeline parallelism is used with the attention recomputation scope and the micro-batch size is 1. For GPT-3 96B and GPT-3 134B, we use configuration (6)-mb2 and (4)-mb2 of Table 2, respectively.</div> </div>
 
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Model</td><td style='text-align: center; word-wrap: break-word;'>transfer</td><td style='text-align: center; word-wrap: break-word;'>forward</td><td style='text-align: center; word-wrap: break-word;'>backward</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3 13B</td><td style='text-align: center; word-wrap: break-word;'>7.63 ms</td><td style='text-align: center; word-wrap: break-word;'>36.32 ms</td><td style='text-align: center; word-wrap: break-word;'>83.57 ms</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3 96B</td><td style='text-align: center; word-wrap: break-word;'>15.63 ms</td><td style='text-align: center; word-wrap: break-word;'>143.37 ms</td><td style='text-align: center; word-wrap: break-word;'>287.90 ms</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3 134B</td><td style='text-align: center; word-wrap: break-word;'>12.06 ms</td><td style='text-align: center; word-wrap: break-word;'>126.87 ms</td><td style='text-align: center; word-wrap: break-word;'>256.30 ms</td></tr></table>
+| Model | transfer | forward | backward |
+|-------|----------|---------|----------|
+| GPT-3 13B | 7.63 ms | 36.32 ms | 83.57 ms |
+| GPT-3 96B | 15.63 ms | 143.37 ms | 287.90 ms |
+| GPT-3 134B | 12.06 ms | 126.87 ms | 256.30 ms |
 
 <div style="text-align: center;"><div style="text-align: center;">Table 4. Time breakdown by varying the recomputation scope of a GPT-3 13B model with 8-way pipeline parallelism.</div> </div>
 
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Recompute scope</td><td style='text-align: center; word-wrap: break-word;'>transfer</td><td style='text-align: center; word-wrap: break-word;'>forward</td><td style='text-align: center; word-wrap: break-word;'>backward</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>none</td><td style='text-align: center; word-wrap: break-word;'>22.48 ms</td><td style='text-align: center; word-wrap: break-word;'>36.32 ms</td><td style='text-align: center; word-wrap: break-word;'>74.12 ms</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>7.63 ms</td><td style='text-align: center; word-wrap: break-word;'>36.32 ms</td><td style='text-align: center; word-wrap: break-word;'>83.57 ms</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>0.58 ms</td><td style='text-align: center; word-wrap: break-word;'>36.32 ms</td><td style='text-align: center; word-wrap: break-word;'>110.33 ms</td></tr></table>
+| Recompute scope | transfer | forward | backward |
+|-----------------|----------|---------|----------|
+| none | 22.48 ms | 36.32 ms | 74.12 ms |
+| attention | 7.63 ms | 36.32 ms | 83.57 ms |
+| layer | 0.58 ms | 36.32 ms | 110.33 ms |
 
-training step, data parallelism is the best way to scale up training. Beyond replicating model parameters, ZeRO (Rajbhandari et al., 2020) and Fully Sharded Data Parallelism (FSDP) (Zhao et al., 2023) reduce the memory pressure by splitting optimizer states. They propose more aggressive splits, including gradients and model parameters, with more frequent collective communication.
 
 Tensor parallelism. Mesh-TensorFlow (Shazeer et al., 2018) introduces an abstraction that can express arbitrary operation partitioning. It also presents that data parallelism is one of the cases of tensor parallelism that splits tensors across the batch dimension. Moreover, some model-specific tensor parallel strategies exist that efficiently reduce memory pressure with moderate synchronization costs. For example, Megatron-LM (Shoeybi et al., 2019) proposes an efficient partitioning strategy of two consecutive matrix multiplications in the Transformer layer. Additionally, partitioning along the sequence dimension of the Transformer layer is also feasible (Li et al., 2021a; Korthikanti et al., 2022).
 
@@ -461,7 +454,16 @@ The transfer scheduling of the interleaved 1F1B pipeline schedule is similar to 
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td style='text-align: center; word-wrap: break-word;'>Variable</td><td style='text-align: center; word-wrap: break-word;'>Definition</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>L</td><td style='text-align: center; word-wrap: break-word;'>number of layers</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>H</td><td style='text-align: center; word-wrap: break-word;'>number of attention heads</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>D</td><td style='text-align: center; word-wrap: break-word;'>hidden dimension size</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>l</td><td style='text-align: center; word-wrap: break-word;'>sequence length</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>p</td><td style='text-align: center; word-wrap: break-word;'>pipeline parallelism degree</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>t</td><td style='text-align: center; word-wrap: break-word;'>tensor parallelism degree</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>b</td><td style='text-align: center; word-wrap: break-word;'>micro-batch size</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>f</td><td style='text-align: center; word-wrap: break-word;'>forward computation time of a single micro-batch [sec]</td></tr></table>
+| Variable | Definition |
+|----------|------------|
+| $L$ | number of layers |
+| $H$ | number of attention heads |
+| $D$ | hidden dimension size |
+| $l$ | sequence length |
+| $p$ | pipeline parallelism degree |
+| $t$ | tensor parallelism degree |
+| $b$ | micro-batch size |
+| $f$ | forward computation time of a single micro-batch [sec] |
 
 Since each transfer of the activation balancing should finish earlier than the forward computation of a single micro-batch, we can calculate the required network bandwidth of a single GPU with the forward computation time. Using the variables in Table 5, we can derive the bandwidth requirements as the following. According to Korthikanti et al. (2022), the bytes of activation memory per each forward micro-batch are:
 
@@ -472,7 +474,12 @@ Since each transfer of the activation balancing should finish earlier than the f
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td rowspan="2">Model</td><td colspan="3">Model Parallelism</td><td rowspan="2">mb</td><td rowspan="2">Recompute scope</td><td rowspan="2">Megatron-LM MFU [%]</td><td rowspan="2">BPIPE MFU [%]</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>ID</td><td style='text-align: center; word-wrap: break-word;'>tensor</td><td style='text-align: center; word-wrap: break-word;'>pipeline</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>GPT-3</td><td style='text-align: center; word-wrap: break-word;'>(7)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>36.18</td><td style='text-align: center; word-wrap: break-word;'>35.80</td></tr><tr><td rowspan="3">96B</td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>36.56</td><td style='text-align: center; word-wrap: break-word;'>36.52</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.04</td><td style='text-align: center; word-wrap: break-word;'>38.00</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>24.31</td><td style='text-align: center; word-wrap: break-word;'>27.47</td></tr></table>
+| Model | ID | tensor | pipeline | mb | Recompute scope | Megatron-LM MFU [%] | BPIPE MFU [%] |
+|-------|----|--------|----------|----|-----------------|---------------------|---------------|
+| GPT-3 96B | (7) | 8 | 4 | 1 | attention | 36.18 | 35.80 |
+| | | | | 2 | attention | 36.56 | 36.52 |
+| | | | | 4 | layer | 38.04 | 38.00 |
+| | | | | 8 | layer | 24.31 | 27.47 |
 
  $$  Attention~recomputation~scope:34\frac{Llb h}{pt}bytes $$ 
 
@@ -498,7 +505,7 @@ When the tensor parallelism degree is equal to the number of GPUs in a single no
 
  $$  Layer~recomputation~scope:\frac{4}{3\cdot10^{9}}\frac{Llb h}{pf}GB/s $$ 
 
-Table 6 presents the MFU values when the tensor parallelism degree is 8 for the GPT-3 96B model. The results show that BPIPE is feasible even when the tensor parallelism degree is 8. Furthermore, when the micro-batch size is 8, the MFU value of BPIPE is higher than the MFU value of Megatron-LM. For such a large micro-batch size, we observed that PyTorch periodically vacates the cache� due to high memory pressure, resulting in performance degradation. BPIPE partially avoids such inefficiency with the activation balancing.
+Table 6 presents the MFU values when the tensor parallelism degree is 8 for the GPT-3 96B model. The results show that BPIPE is feasible even when the tensor parallelism degree is 8. Furthermore, when the micro-batch size is 8, the MFU value of BPIPE is higher than the MFU value of Megatron-LM. For such a large micro-batch size, we observed that PyTorch periodically vacates the cache allocator due to high memory pressure, resulting in performance degradation. BPIPE partially avoids such inefficiency with the activation balancing.
 
 ### C. Raw MFU Numbers
 
@@ -507,5 +514,40 @@ Table 6 presents the MFU values when the tensor parallelism degree is 8 for the 
 
 
 
-<table border=1 style='margin: auto; word-wrap: break-word;'><tr><td rowspan="2">Model</td><td colspan="3">Model Parallelism</td><td rowspan="2">mb</td><td rowspan="2">Recompute scope</td><td rowspan="2">MFU [%]</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>ID</td><td style='text-align: center; word-wrap: break-word;'>tensor</td><td style='text-align: center; word-wrap: break-word;'>pipeline</td></tr><tr><td rowspan="19">GPT-3\n96B</td><td style='text-align: center; word-wrap: break-word;'>(1)</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>16</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.08</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(2)</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>40.46</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>30.29</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(3)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>37.59</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>40.51</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(4)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>35.47</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>30.07</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.08</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(5)</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>16</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>48.78 (BPIPE)</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>36.78</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>29.79</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(6)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>37.09</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>50.64 (BPIPE)</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>36.23</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>25.74</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(7)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>36.18</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>36.56</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.04</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>24.31</td></tr><tr><td rowspan="15">GPT-3\n134B</td><td style='text-align: center; word-wrap: break-word;'>(1)</td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>12</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>39.98</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.64</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(2)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>6</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>39.90</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>41.40</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>30.06</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(3)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>3</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>37.77</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>31.76</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.81</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(4)</td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>12</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>39.19</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>52.06 (BPIPE)</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>37.22</td></tr><tr><td style='text-align: center; word-wrap: break-word;'>(5)</td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>6</td><td style='text-align: center; word-wrap: break-word;'>1</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>38.45</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>2</td><td style='text-align: center; word-wrap: break-word;'>attention</td><td style='text-align: center; word-wrap: break-word;'>38.72</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>4</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>38.72</td></tr><tr><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'></td><td style='text-align: center; word-wrap: break-word;'>8</td><td style='text-align: center; word-wrap: break-word;'>layer</td><td style='text-align: center; word-wrap: break-word;'>24.01</td></tr></table>
+| Model | ID | tensor | pipeline | mb | Recompute scope | MFU [%] |
+|-------|----|--------|----------|----|-----------------|---------|
+| GPT-3 96B | (1) | 1 | 16 | 1 | layer | 38.08 |
+| | (2) | 2 | 8 | 1 | layer | 40.46 |
+| | | | | 2 | layer | 30.29 |
+| | (3) | 4 | 4 | 1 | attention | 37.59 |
+| | | | | 2 | layer | 40.51 |
+| | (4) | 8 | 2 | 1 | attention | 35.47 |
+| | | | | 2 | layer | 30.07 |
+| | | | | 4 | layer | 38.08 |
+| | (5) | 2 | 16 | 1 | attention | **48.78 (BPIPE)** |
+| | | | | 2 | layer | 36.78 |
+| | | | | 4 | layer | 29.79 |
+| | (6) | 4 | 8 | 1 | attention | 37.09 |
+| | | | | 2 | attention | **50.64 (BPIPE)** |
+| | | | | 4 | layer | 36.23 |
+| | | | | 8 | layer | 25.74 |
+| | (7) | 8 | 4 | 1 | attention | 36.18 |
+| | | | | 2 | attention | 36.56 |
+| | | | | 4 | layer | 38.04 |
+| | | | | 8 | layer | 24.31 |
+| GPT-3 134B | (1) | 2 | 12 | 1 | layer | 39.98 |
+| | | | | 2 | layer | 38.64 |
+| | (2) | 4 | 6 | 1 | attention | 39.90 |
+| | | | | 2 | layer | 41.40 |
+| | | | | 4 | layer | 30.06 |
+| | (3) | 8 | 3 | 1 | attention | 37.77 |
+| | | | | 2 | layer | 31.76 |
+| | | | | 4 | layer | 38.81 |
+| | (4) | 4 | 12 | 1 | attention | 39.19 |
+| | | | | 2 | attention | **52.06 (BPIPE)** |
+| | | | | 4 | layer | 37.22 |
+| | (5) | 8 | 6 | 1 | attention | 38.45 |
+| | | | | 2 | attention | 38.72 |
+| | | | | 4 | layer | 38.72 |
+| | | | | 8 | layer | 24.01 |
 
