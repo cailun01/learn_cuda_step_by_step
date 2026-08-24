@@ -6,7 +6,7 @@
 
 | 篇 | 文档 | 源码 |
 |----|------|------|
-| 08 | [08-sm90-bf16-gemm-flow.md](./08-sm90-bf16-gemm-flow.md) | `sm90_bf16_gemm.cuh` 整体流程 |
+| 08 | [08-sm90-bf16-gemm-flow.md](./08-sm90-bf16-gemm-flow.md) | `sm90_bf16_gemm.cuh` 整体流程；可跑的学习版：[learn_sm90_bf16_gemm/](../learn_sm90_bf16_gemm/) |
 
 对照：[deep_gemm_sm90_bf16_vs_fast_cu.md](../../../deep_gemm_sm90_bf16_vs_fast_cu.md)
 

@@ -23,6 +23,7 @@
 | [arch/](./arch/) | 全局架构图（修正版） |
 | [kernels/](./kernels/) | API 绑定、Major、CuTe UMMA 背景 |
 | [utils/](./utils/) | `LazyInit`、JIT 用到的 `system.hpp` 工具 |
+| [learn_sm90_bf16_gemm/](./learn_sm90_bf16_gemm/) | `sm90_bf16_gemm.cuh` 钉死配置的可编译学习版（`make && ./sm90_bf16_gemm_learn`） |
 
 ---
 

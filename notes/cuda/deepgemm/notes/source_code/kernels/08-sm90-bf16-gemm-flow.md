@@ -4,7 +4,8 @@
 > **源码**：[`DeepGEMM/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh`](/home/cailun/codes/deep_learning/mlsys/deepseek_ai/DeepGEMM/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh)（`sm90_bf16_gemm_impl`，约 389 行）  
 > **Host 发射**：`DeepGEMM/csrc/jit_kernels/impls/sm90_bf16_gemm.hpp`（`sm90_bf16_gemm`）  
 > **对照**：[`deep_gemm_sm90_bf16_vs_fast_cu.md`](../../../deep_gemm_sm90_bf16_vs_fast_cu.md)（与 fast.cu Kernel 2–12 的优化项对照）  
-> **计划里的位置**：[08-hopper-gemm-external-primer.md](../../plan/08-hopper-gemm-external-primer.md) 建议 **先本文件、再 FP8 1D2D**（05 / 05b）
+> **计划里的位置**：[08-hopper-gemm-external-primer.md](../../plan/08-hopper-gemm-external-primer.md) 建议 **先本文件、再 FP8 1D2D**（05 / 05b）  
+> **可编译学习版**：[learn_sm90_bf16_gemm/](../learn_sm90_bf16_gemm/)（钉死 §3 配置，`make && ./sm90_bf16_gemm_learn`）
 
 ---
 
@@ -266,39 +267,59 @@ sm90_bf16_gemm_impl<模板...>(grouped_layout, shape_m/n/k, tensor_map_a/b/cd)
           TMA Store smem_d → GMEM D
 ```
 
-```mermaid
-flowchart TB
-  subgraph PROLOGUE["prologue"]
-    PF["prefetch tensormap"]
-    SM["切分 smem + init barrier"]
-    SCH["Scheduler + stage/phase"]
-  end
+**怎么读下面两张图**：prologue 之后 TMA / Math **同时转**，不是一条从上到下的调用链。`full` / `empty` 是「对面那一列在同一格 `s` 上发的信号」。写回只在 Math 把这块 tile 的全部 k-block 算完之后做一次，不在每圈 MMA 后面。
 
-  subgraph TMA["TMA 侧 · warp 6 单线程"]
-    EW["empty.wait"]
-    CP["tma::copy A,B"]
-    FA["full.arrive_and_expect_tx"]
-  end
+**图 A — 谁和谁同时跑**
 
-  subgraph MATH["Math 侧 · warp 0–3"]
-    FW["full.wait"]
-    MMA["4× wgmma + wait&lt;0&gt;"]
-    EA["empty.arrive"]
-    EPI["STSM → smem_d → TMA Store"]
-  end
-
-  PROLOGUE --> TMA
-  PROLOGUE --> MATH
-  EW --> CP --> FA
-  FA --> FW
-  FW --> MMA --> EA
-  EA --> EW
-  MMA --> EPI
+```text
+每个 CTA 做一次
+    prologue: prefetch → 切 smem → init barrier → Scheduler
+                    │
+          ┌─────────┴─────────┐
+          ▼                   ▼
+   TMA 侧（warp 6）      Math 侧（warp 0–3）
+   自己的 while            自己的 while
+   领同一块 (m, n)         领同一块 (m, n)
+          │                   │
+          │   对同一格 smem[s]  │
+          │   用 full/empty 握手 │
+          │                   │
+          │                   └─ 8 个 k-block 都算完
+          │                      才 STSM + TMA Store
+          └─ 这块的 8 格都填完，再领下一块 tile
 ```
 
-两侧 **各自** `while (get_next_block)`。如果一侧漏推，TMA 和 Math 会对不上同一块 `(m, n)`。
+两侧 **各自** `while (get_next_block)`。如果一侧漏推，会对不上同一块 `(m, n)`。
 
-`full` / `empty` 是 **按 stage 下标的两排 barrier**，不是 FIFO 队列：下标 `s` 指同一格 smem（`smem_a[s]` + `smem_b[s]`）。TMA 填满第 s 格就 `full[s].arrive`；Math 用完第 s 格就 `empty[s].arrive`。
+**图 B — 一格 `smem[s]` 上的一次握手（一个 k-block）**
+
+左右两列同时往下走；中间是这一格的两扇门。TMA 先写、Math 后算；Math 用完，TMA 才能再写同一格。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as TMA 侧
+    participant Empty as empty[s]
+    participant Slot as smem_a/b[s]
+    participant Full as full[s]
+    participant M as Math 侧
+
+    Note over T,M: 两边同时进 for 每个 k-block，对着同一格 s
+
+    T->>Empty: wait 这格空了吗
+    Note over Empty: 第一圈 4 格初始已空，立刻通过
+    T->>Slot: tma::copy A,B（GMEM → 这格）
+    T->>Full: arrive_and_expect_tx（宣布有数据）
+
+    M->>Full: wait 这格有数据了吗
+    M->>Slot: 4× wgmma + wait_group
+    M->>Empty: arrive（宣布用完，TMA 才能再写这格）
+
+    Note over M: 这块 tile 的 8 个 k-block 都握完手之后
+    M->>M: STSM → smem_d → TMA Store
+```
+
+`full` / `empty` 是 **按 stage 下标的两排 barrier**，不是 FIFO 队列：下标 `s` 指同一格 smem（`smem_a[s]` + `smem_b[s]`）。TMA 填满第 s 格就敲 `full[s]`；Math 用完第 s 格就敲 `empty[s]`。
 
 ---
 
