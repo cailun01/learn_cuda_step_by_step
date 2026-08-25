@@ -12,12 +12,10 @@
 #pragma once
 
 #include <cstdint>
-#include <cuda.h>
-#include <cuda_bf16.h>
-#if !defined(__CUDA_ARCH__)
 #include <cstdio>
 #include <cstdlib>
-#endif
+#include <cuda.h>
+#include <cuda_bf16.h>
 
 namespace learn_sm90_bf16 {
 
@@ -633,11 +631,8 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
 #endif
 }
 
-// ---------------------------------------------------------------------------
 // Host：用 cuTensorMapEncodeTiled 编三份 TMA 描述符
 // 对应 DeepGEMM `runtime_utils.hpp` 的 make_tma_2d_desc / make_tma_a/b/cd_desc
-// ---------------------------------------------------------------------------
-#if !defined(__CUDA_ARCH__)
 inline void check_cu(CUresult err, const char* what, const char* file, int line) {
     if (err != CUDA_SUCCESS) {
         const char* name = nullptr;
@@ -694,6 +689,5 @@ inline CUtensorMap make_tma_b(void* b, int N, int K) {
 inline CUtensorMap make_tma_d(void* d, int M, int N) {
     return make_tma_2d(d, N, M, BLOCK_N, BLOCK_M, N, kSwizzleDMode);
 }
-#endif  // !__CUDA_ARCH__
 
 }  // namespace learn_sm90_bf16
