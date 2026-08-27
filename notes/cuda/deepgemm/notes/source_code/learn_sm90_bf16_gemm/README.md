@@ -1,9 +1,9 @@
 # 学习版 `sm90_bf16_gemm`
 
-把 DeepGEMM 的 `sm90_bf16_gemm.cuh` **钉死**成笔记 §3 那一组数，去掉 JIT / grouped / cluster，Host 用 `nvcc` 直接编、直接跑。
+把 DeepGEMM 的 `sm90_bf16_gemm.cuh` **钉死**成一组可编译的数，去掉 JIT / grouped / cluster，Host 用 `nvcc` 直接编、直接跑。
 
-对照：[08-sm90-bf16-gemm-flow.md](../kernels/08-sm90-bf16-gemm-flow.md)  
-原 kernel：`DeepGEMM/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh`
+导读（行号对这份 `kernel.cuh`）：[kernel-flow.md](./kernel-flow.md)  
+正式版导读（另一份源码）：[08-sm90-bf16-gemm-flow.md](../kernels/08-sm90-bf16-gemm-flow.md)
 
 ## 钉死的数
 

@@ -1,6 +1,6 @@
-// 学习版：把 DeepGEMM `sm90_bf16_gemm.cuh` 钉死成笔记 §3 那一组数。
+// 学习版：把 DeepGEMM `sm90_bf16_gemm.cuh` 钉死成一组可编译的数。
 // 原文件：DeepGEMM/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh
-// 对照笔记：../kernels/08-sm90-bf16-gemm-flow.md
+// 对照笔记：./kernel-flow.md（行号对这份文件；正式版导读见 ../kernels/08-sm90-bf16-gemm-flow.md）
 //
 // 砍掉：grouped / batched / cluster multicast / merge stages / C 累加 / MN-major / JIT 模板。
 // 留下：TMA Load + full/empty 多 stage + WGMMA SS + STSM + TMA Store + persistent CTA。
@@ -310,7 +310,7 @@ __device__ inline void stsm_x2(nv_bfloat162 src0, nv_bfloat162 src1, void* smem_
 
 // ---------------------------------------------------------------------------
 // 钉死配置
-// 对应 ../kernels/08-sm90-bf16-gemm-flow.md 「§3. 钉死一组数」
+// 对应 ./kernel-flow.md 「§3. 钉死的数」
 // ---------------------------------------------------------------------------
 // 一个 CTA 一次算的输出 tile：D 的 BM×BN 块。也是 WGMMA 的 M（64）。
 constexpr uint32_t BLOCK_M = 64;
@@ -400,7 +400,7 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
     const uint32_t warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
     const uint32_t lane_idx = get_lane_idx();
 
-    // ---- prologue：进 while 之前整 CTA 做一次（笔记 §7.2）----
+    // ---- prologue：进 while 之前整 CTA 做一次（kernel-flow.md §7.4）----
 
     // tensormap 是 128B 的 CUtensorMap，TMA 指令每次都要读。
     // 先 prefetch 进近层 cache，第一次 cp.async.bulk.tensor 才不会冷 miss。
@@ -413,11 +413,13 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
     __syncwarp();
 
     // 动态 smem，1024B 对齐：128B swizzle 的 WGMMA 描述符要求矩阵起点 1024B 对齐，
-    // 这样 base_offset 才能为 0。布局从低到高：
+    // 这样 base_offset 才能为 0。A/B 格数和 barrier 对数都等于 kNumStages（本配置 4）：
+    // 改 kNumStages 会改总 smem、smem_b 基址（先跳过 kNumStages 格 A）和 barrier 个数。
+    // 布局从低到高：
     //   smem_d          16 KB   写回中转（一块 64×128 BF16）
-    //   smem_a[0..3]    32 KB   A 的 4 格环形缓冲，每格 64×64×2 = 8 KB
-    //   smem_b[0..3]    64 KB   B 的 4 格，每格 128×64×2 = 16 KB
-    //   full[0..3] | empty[0..3]  每格一对 mbarrier，不是数据队列
+    //   smem_a[0..kNumStages)  每格 8 KB，共 kNumStages×8 KB
+    //   smem_b[0..kNumStages)  每格 16 KB，共 kNumStages×16 KB
+    //   full/empty 各 kNumStages 个 mbarrier，不是数据队列
     extern __shared__ __align__(1024) uint8_t smem_buffer[];
 
     auto smem_d = reinterpret_cast<nv_bfloat16*>(smem_buffer);
@@ -470,7 +472,7 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
     // mbarrier.wait(phase) 等的是「这一相」的 arrive；同一格复用时必须换相，
     // 否则会把上一圈的 arrive 当成这一圈已经完成。
     //
-    // K=512 时 8 个 k-block 绕两圈（笔记 §8）：
+    // K=512 时 8 个 k-block 绕两圈（kernel-flow.md §8）：
     //   k-block  0  1  2  3    4  5  6  7
     //   stage    0  1  2  3    0  1  2  3
     //   phase    0  0  0  0    1  1  1  1    ← 只有绕回 stage 0 才翻
@@ -587,7 +589,7 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
 
             // STSM：按 WGMMA fragment 布局把寄存器小矩阵写入 smem，比逐元素 st.shared 对齐。
             // 地址里的 col ^= row 是 128B swizzle，把相邻 lane 错开到不同 bank，消 bank conflict。
-            // TMA Store 按同一 swizzle 自动反解成逻辑 [M,N]。公式细节见笔记 §2，这里先当黑盒。
+            // TMA Store 按同一 swizzle 自动反解成逻辑 [M,N]。地址公式本篇当黑盒（kernel-flow.md §7.7）。
             #pragma unroll
             for (uint32_t i = 0; i < WGMMA::kNumAccum / 4; ++i) {
                 constexpr uint32_t kNumBankGroupBytes = 16;

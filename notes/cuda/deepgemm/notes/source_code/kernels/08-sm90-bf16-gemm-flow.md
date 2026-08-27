@@ -4,15 +4,15 @@
 > **源码**：[`DeepGEMM/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh`](/home/cailun/codes/deep_learning/mlsys/deepseek_ai/DeepGEMM/deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh)（`sm90_bf16_gemm_impl`，约 389 行）  
 > **Host 发射**：`DeepGEMM/csrc/jit_kernels/impls/sm90_bf16_gemm.hpp`（`sm90_bf16_gemm`）  
 > **对照**：[`deep_gemm_sm90_bf16_vs_fast_cu.md`](../../../deep_gemm_sm90_bf16_vs_fast_cu.md)（与 fast.cu Kernel 2–12 的优化项对照）  
-> **计划里的位置**：[08-hopper-gemm-external-primer.md](../../plan/08-hopper-gemm-external-primer.md) 建议 **先本文件、再 FP8 1D2D**（05 / 05b）  
-> **可编译学习版**：[learn_sm90_bf16_gemm/](../learn_sm90_bf16_gemm/)（钉死 §3 配置，`make && ./sm90_bf16_gemm_learn`）
+> **计划里的位置**：[08-hopper-gemm-external-primer.md](../../plan/08-hopper-gemm-external-primer.md) 建议 **先本篇、再 FP8 1D2D**（05 / 05b）
 
 ---
 
 ## 0. 这份 kernel 用了哪些提速手段
 
-行号均指 `sm90_bf16_gemm.cuh`。fast.cu 逐项对照见 [对照笔记](../../../deep_gemm_sm90_bf16_vs_fast_cu.md)。  
-收录 blog 里和本文件对得上的「为什么」，已并入下表（出处写 `blog/N` = [`notes/blog/N.md`](../../blog/)）。多数 blog 写的是旧版 FP8 `fp8_gemm.cuh` / `1d2d`，**骨架与 BF16 相同**；只属于 FP8 scale / grouped / SM100 的不并入，见 §0.6。  
+行号均指 `sm90_bf16_gemm.cuh`。下文 **「本文件 / 本 `.cuh` / 这份 kernel」均指这份源码**（`sm90_bf16_gemm_impl`）；这篇笔记称 **「本篇」**。  
+fast.cu 逐项对照见 [对照笔记](../../../deep_gemm_sm90_bf16_vs_fast_cu.md)。  
+收录 blog 里和本 `.cuh` 对得上的「为什么」，已并入下表（出处写 `blog/N` = [`notes/blog/N.md`](../../blog/)）。多数 blog 写的是旧版 FP8 `fp8_gemm.cuh` / `1d2d`，**骨架与 BF16 相同**；只属于 FP8 scale / grouped / SM100 的不并入，见 §0.6。  
 Colfax CUTLASS 三篇（WGMMA / Pipeline / Persistent+Stream-K）对照见 **§0.7**。
 
 核心不是「把 GEMM 写快一点」，而是 **整条通路都走 Hopper 专用指令，再把 Load / MMA / Store 叠起来**：
@@ -77,14 +77,14 @@ GMEM A,B  --TMA Load-->  smem_a/b[stage]  --WGMMA-->  reg accum  --STSM-->  smem
 
 ### 0.5 这份代码没有用的
 
-| 常见手段 | 本文件 |
+| 常见手段 | 本 `.cuh`（`sm90_bf16_gemm.cuh`，不是这篇笔记） |
 |----------|--------|
 | Hilbert 跨 tile group（fast.cu K11） | 无；只有矩形 8/16 swizzle |
 | 寄存器直写 GMEM / `__stwt`（fast.cu K9） | 无；写回必须经过 `smem_d` + TMA |
 | 首条 `wgmma` 的 `ScaleD=0` 省清零（fast.cu K9） | 无；`accum[] = {0}`，循环里一律 `wgmma(..., 1)`（L221、L262） |
 | **Stream-K / Split-K**（Colfax P3） | **无。** 不沿 K 把同一输出 tile 拆给多个 CTA，也就没有 GMEM workspace 上的 turnstile reduce。尾 wave 靠 persistent + `num_min_sms` 减轻，不靠把 K 切碎 |
 | **Ping-pong 调度**（Colfax P1/P2 提到的 CUTLASS 高级形态） | **无。** 两个 math warpgroup 时是 **cooperative**：沿 M 分块一起算同一 tile（`math_wg_idx`、`WAVE_BLOCK_M`），不是一组 MMA、另一组交错写 epilogue |
-| **Ampere 式 multistage（同一 warp 又搬又算）**（Colfax P2） | **不用。** Hopper 上走 warp specialization；TMA 几乎不占寄存器，再加 `setmaxnreg`，WS 更合适（P2 原文三点理由本文件全具备） |
+| **Ampere 式 multistage（同一 warp 又搬又算）**（Colfax P2） | **不用。** Hopper 上走 warp specialization；TMA 几乎不占寄存器，再加 `setmaxnreg`，WS 更合适（P2 原文三点理由本 `.cuh` 全具备） |
 | **`cute::gemm` / TiledMMA / CUTLASS `Pipeline*`** | **不用。** 自己调 `WGMMA::wgmma` + 手写 `full`/`empty`，不走 CuTe 统一接口 |
 
 ### 0.6 收录 blog 扫过：并入了什么、跳过什么
@@ -113,7 +113,7 @@ GMEM A,B  --TMA Load-->  smem_a/b[stage]  --WGMMA-->  reg accum  --STSM-->  smem
 原文：[P1 WGMMA](../../../../colfax_research/CUTLASS_Tutorial_part1_Fast_Matrix-Multiplication_with_WGMMA_on_NVIDIA_Hopper_GPUs/CUTLASS_Tutorial_part1_Fast_Matrix-Multiplication_with_WGMMA_on_NVIDIA_Hopper_GPUs.md) · [P2 Pipeline](../../../../colfax_research/CUTLASS_Tutorial_part1_Fast_Matrix-Multiplication_with_WGMMA_on_NVIDIA_Hopper_GPUs/CUTLASS_Tutorial_part2_Efficient_GEMM_kernel_designs_with_Pipelining.md) · [P3 Persistent / Stream-K](../../../../colfax_research/CUTLASS_Tutorial_part1_Fast_Matrix-Multiplication_with_WGMMA_on_NVIDIA_Hopper_GPUs/CUTLASS_Tutorial_part3_Persistent_Kernels_and_Stream-K.md)。  
 三篇的层次就是「由内而外」：原子 → 单 CTA 流水 → 整 grid 调度。本 `.cuh` 走的是同一条 Hopper 主路，实现更瘦。
 
-| Colfax 手段 | 本文件 | 对应 |
+| Colfax 手段 | 本 `.cuh`（`sm90_bf16_gemm.cuh`，不是这篇笔记） | 对应 |
 |-------------|--------|------|
 | **P1** WGMMA 原子 `m64nNk16`、SS、B 必须 smem | **有** | `BF16MMASelector`；`K=16` |
 | **P1** smem 布局受 swizzle 约束（32/64/128B atom） | **有** | `kSwizzleA/B/DMode` + 1024B 对齐；不用 CuTe `Layout_*_SW128_Atom`，Host 选 mode、device 手算地址 |
@@ -510,7 +510,7 @@ for (k ...) { /* 只算这一块 */ }
 // return
 ```
 
-persistent 在本文件里是：
+persistent 在本 `.cuh` 里是：
 
 ```cpp
 // L132 构造 Scheduler（带 kNumSMs）
@@ -559,7 +559,7 @@ SM 很多、tile 很少时，多数 CTA 第一轮就越界，这是正常的—�
 
 ## 11. 和 FP8 1D2D 差在哪（读 05 之前看一眼）
 
-| | 本文件 BF16 | `sm90_fp8_gemm_1d2d.cuh` |
+| | 本 `.cuh` BF16 | `sm90_fp8_gemm_1d2d.cuh` |
 |--|--|--|
 | 输入 | BF16 A/B | FP8 A/B + SFA/SFB |
 | WGMMA `K` | 16 | 32 |
@@ -567,7 +567,7 @@ SM 很多、tile 很少时，多数 CTA 第一轮就越界，这是正常的—�
 | TMA Load | A、B | A、B、SFA（SFB 往往不走 TMA） |
 | 骨架 | 相同：warp 分工 + full/empty + persistent + STSM + TMA Store | 相同 |
 
-骨架先在本文件上练熟，再进 05 / 05b，只多一层 scale。
+骨架先在本 `.cuh` 上练熟，再进 05 / 05b，只多一层 scale。
 
 ---
 
