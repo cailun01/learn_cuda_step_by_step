@@ -457,7 +457,8 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
     }
     __syncthreads();
 
-    // TMA 几乎不用寄存器（一条线程点火，硬件搬）；Math 要养 accum[64] + STSM。
+    // TMA 几乎不用寄存器（一条线程发出 tma_load_2d，拷贝由硬件完成）；
+    // Math 要在寄存器里同时放着 accum[64]、描述符和 STSM 用的临时量。
     // setmaxnreg 必须 4 warp 一组，所以 TMA 侧占满 128 线程只为合法地改配额。
     // dealloc/alloc 是 CTA 内重新划分预算，不是把寄存器「送给」某个线程。
     constexpr uint32_t kNumTMARegisters = 48;
@@ -469,13 +470,13 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
     auto scheduler = Scheduler(shape_m, shape_n, shape_k);
 
     // pipeline 状态：stage_idx = 当前用哪一格（0..3 环形），phase = 这一圈的奇偶。
-    // mbarrier.wait(phase) 等的是「这一相」的 arrive；同一格复用时必须换相，
+    // mbarrier.wait(phase) 等的是当前这一圈的 arrive；同一格复用时必须把奇偶翻过来，
     // 否则会把上一圈的 arrive 当成这一圈已经完成。
     //
     // K=512 时 8 个 k-block 绕两圈（kernel-flow.md §8）：
     //   k-block  0  1  2  3    4  5  6  7
     //   stage    0  1  2  3    0  1  2  3
-    //   phase    0  0  0  0    1  1  1  1    ← 只有绕回 stage 0 才翻
+    //   phase    0  0  0  0    1  1  1  1    ← 只有绕回 stage 0 才翻转
     uint32_t stage_idx = 0, phase = 0;
     auto advance_pipeline = [&](uint32_t& k_block_idx) {
         ++k_block_idx;
@@ -544,7 +545,7 @@ sm90_bf16_gemm_learn(uint32_t shape_m, uint32_t shape_n, uint32_t shape_k,
                 const uint32_t a_desc_base_lo = a_desc_lo + stage_idx * (SMEM_A_SIZE_PER_STAGE / 16);
                 const uint32_t b_desc_base_lo = b_desc_lo + stage_idx * (SMEM_B_SIZE_PER_STAGE / 16);
 
-                full_barriers(stage_idx)->wait(phase);  // 等 TMA 把这一格搬完（含 expect_tx 减到 0）
+                full_barriers(stage_idx)->wait(phase);  // 等 TMA 把这一格搬完（含 arrive_and_expect_tx 声明的字节减到 0）
 
                 // WGMMA 在 async proxy 里跑，必须按 arrive → 发一批 mma → commit → wait。
                 // fence_operand：阻止编译器把 accum 的读写挪过异步边界。
