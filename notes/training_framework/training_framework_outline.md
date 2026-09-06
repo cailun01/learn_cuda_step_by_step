@@ -6,6 +6,17 @@
 
 调研笔记放在 [`../work_notes/`](../work_notes/)：一篇工作一个目录，有论文、只有源码、或两者都有都可以。本文件只做地图和入口。
 
+本地对照的训练框架（URL 取自各仓库 `origin`）：
+
+| 项目 | 本地路径 | URL |
+|------|----------|-----|
+| Megatron-LM | `/home/cailun/codes/deep_learning/mlsys/megatron_codes/Megatron-LM` | https://github.com/NVIDIA/Megatron-LM |
+| torchtitan | `/home/cailun/codes/deep_learning/mlsys/torchtitan` | https://github.com/pytorch/torchtitan |
+| LoongForge | `/home/cailun/codes/deep_learning/mlsys/LoongForge` | https://github.com/baidu-baige/LoongForge |
+| Primus | `/home/cailun/codes/deep_learning/mlsys/Primus` | https://github.com/AMD-AGI/Primus |
+| Pith-Train | `/home/cailun/codes/deep_learning/mlsys/Pith-Train` | https://github.com/mlc-ai/Pith-Train |
+| DeepSpeed | `/home/cailun/codes/deep_learning/mlsys/DeepSpeed` | https://github.com/microsoft/DeepSpeed |
+
 ---
 
 ## 1. 分布式训练
@@ -32,6 +43,9 @@
 - 调度：GPipe、1F1B、interleaved、zero-bubble、DualPipe 等（学到一种能画时间线即可）
 - P2P 与和 DP/TP 的 mesh 关系
 
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：非对称 VPP（Dense / MoE / MTP 层数可以不同）；FWD-BWD 1F1B 和 all-to-all overlap。同一篇，主入口在 1.5。
+
 ### 1.4 上下文并行
 
 - 沿序列切、每卡算局部 attention
@@ -40,12 +54,18 @@
 - 和长序列、多模态视觉 token 的关系（细节放到第 2 章）
 - 上下文计算如何影响 loss
 
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：长上下文下 CP vs TP、Hierarchical CP、变长 packing、Dynamic-CP。同一篇，主入口在 1.5。
+
 ### 1.5 专家并行
 
 - 专家放置、token dispatch / combine
 - capacity、负载均衡、和 DP/TP 的叠加
 - 与其他并行策略（如流水并行）实现计算和通信 overlap
 - 通信实现指向第 8 章专用库，本章先把策略讲清
+
+已有笔记（每条一句话：解决什么 + 对着哪几节；细节在笔记里）：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：Megatron-Core 大规模 MoE 训练栈（Parallel Folding + 三堵墙）。标题写 MoE，正文也写 Attention 的 CP / Dynamic-CP，以及 dropless 下如何用 CUDA Graph。主对 1.5，也对着 1.3–1.4、3–8、11。
 
 ---
 
@@ -66,6 +86,9 @@
 - fp4：训练里能用到哪一层
 - 和数值稳定性（第 13 章）交叉：scale、溢出、大值
 
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：选择性 FP8/FP4（保护 router 与 embedding，量化 Expert GEMM）；blockwise / MXFP8 / NVFP4。同一篇，主入口在 1.5。
+
 ---
 
 ## 4. 激活重计算
@@ -74,6 +97,9 @@
 - 和流水、序列并行、checkpoint 粒度（层 / 块 / 选择性）
 - 算力换显存的账：重算时间 vs 省下的激活
 
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：细粒度 / 选择性重计算（长上下文不重算整段 SDPA）。同一篇，主入口在 1.5。
+
 ---
 
 ## 5. Offload
@@ -81,6 +107,9 @@
 - Offload 优化器：把哪些状态放到 CPU / NVMe，步进时怎么搬
 - Offload 激活：和重计算的取舍（丢了重算 vs 卸到 CPU 再搬回）
 - 参数 / 梯度 offload 若出现，并进 FSDP / Distributed Optimizer 一起看
+
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：分模块激活 offload 与优化器状态 CPU offload。同一篇，主入口在 1.5。
 
 ---
 
@@ -91,6 +120,9 @@
 - 计算通信融合：同一 kernel 或同一流水里叠 collective
 - 和编译优化、通信库的边界：手写融合 vs compile vs NCCL/NVSHMEM
 
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：Grouped GEMM、kernel 融合（含量化 / SwiGLU）。同一篇，主入口在 1.5。
+
 ---
 
 ## 7. 编译优化
@@ -98,6 +130,9 @@
 - CUDA Graph：静态步、capture 条件、如何处理动态 shape
 - `torch.compile`：图编译、和 Graph / 融合算子的叠用
 - 和 dataloader、控制流、MoE 动态路由的冲突点
+
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：dropless 动态形状与 CUDA Graph（Partial / Full，设备端 kernel + ECHO + Paged Stashing）。同一篇，主入口在 1.5。
 
 ---
 
@@ -114,6 +149,9 @@
 - MoonEP：同类专用 EP 通信（对照 DeepEP 看接口与拓扑假设）
 
 策略在第 1.5 节，库实现在本章。
+
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：DeepEP / HybridEP dispatcher，以及和 NCCL all-to-all 的切换。同一篇，主入口在 1.5。
 
 ---
 
@@ -141,6 +179,9 @@ ckpt 的保存和加载算容错的一部分：死掉之后要能从合法状态
 - watchdog：谁在计时、超时如何判死
 - hang：集体通信卡住、死锁、和 watchdog 的关系
 - 慢节点：还在跑但拖慢训练，和 hang 不是一类
+
+已有笔记：
+- [Megatron-Core MoE](../work_notes/moe/ep/mcore_moe.md)：分布式 ckpt，改 TP/PP/EP/DP 后自动 reshard。同一篇，主入口在 1.5。
 
 ---
 
