@@ -90,33 +90,33 @@ Specifically, DeepSeek-V4 (DeepSeek-AI, 2026b) combines a global attention branc
 
 Further reducing the KV cache footprint is therefore critical to alleviating storage and communication bottlenecks and lowering the cost of long-context serving. To this end, we develop DeepSeek-V4.1-Flash, a multimodal Mixture-of-Experts (MoE) model designed for more aggressive KV cache compression. DeepSeek-V4.1-Flash has 552B backbone parameters, natively supports multimodal inputs, and accommodates contexts of up to one million tokens. We adopt a Causal Encoder-Decoder (CED) architecture, in which decoder global KV is projected from the final encoder hidden states. This design enables the model to activate 8B parameters per token during prefill and 16B during decode, which is particularly cost-effective for input-heavy agentic scenarios. Despite being considerably larger than DeepSeek-V4-Flash, DeepSeek-V4.1-Flash requires only approximately 1/4 as much runtime KV cache storage and 1/8 as much persistent KV cache storage at the same sequence length. Moreover, DeepSeek-V4.1-Flash delivers better overall performance than DeepSeek-V4-Flash.
 
-This level of KV cache compression is achieved through joint optimizations in model architecture, cache precision, and deployment strategy. Conceptually, DeepSeek-V4 can be viewed as an SWA-based local-processing backbone augmented with compressed global context. This perspective motivates us to focus on simplifying the global branch while largely preserving the local attention design. At the architectural level, we design Compressed Sparse Attention 2 (CSA2), which applies cross-layer reuse to global KV (including main KV and indexer K) and Top-K indices to substantially reduce KV cache storage. CSA2 has three statically assigned modes: Full, Reindex, and Reuse. Full Mode generates global KV and performs indexing. Reindex Mode reuses the global KV from a preceding layer, and uses its own indexer Q to rescore the shared indexer K and select fresh Top-K indices. Reuse Mode reuses both global KV and the Top-K indices in a preceding layer, and directly performs sparse attention. In all three modes, each layer retains its own global Q and SWA KV. Sharing global KV and indexer K reduces duplicated cache storage. In addition, different from DeepSeek-V4 that employs the Compressed Sparse Attention (CSA)–Heavily Compressed Attention (HCA) hybrid architecture, DeepSeek-V4.1-Flash uses pure CSA2. At the cache-precision level, we use FP4 global KV caches during training with only marginal performance degradation. Together, CSA2 and FP4 KV
+This level of KV cache compression is achieved through joint optimizations in model architecture, cache precision, and deployment strategy. Conceptually, DeepSeek-V4 can be viewed as an SWA-based local-processing backbone augmented with compressed global context. This perspective motivates us to focus on simplifying the global branch while largely preserving the local attention design. At the architectural level, we design Compressed Sparse Attention 2 (CSA2), which applies cross-layer reuse to global KV (including main KV and indexer K) and Top-K indices to substantially reduce KV cache storage. CSA2 has three statically assigned modes: Full, Reindex, and Reuse. Full Mode generates global KV and performs indexing. Reindex Mode reuses the global KV from a preceding layer, and uses its own indexer Q to rescore the shared indexer K and select fresh Top-K indices. Reuse Mode reuses both global KV and the Top-K indices in a preceding layer, and directly performs sparse attention. In all three modes, each layer retains its own global Q and SWA KV. Sharing global KV and indexer K reduces duplicated cache storage. In addition, different from DeepSeek-V4 that employs the Compressed Sparse Attention (CSA)–Heavily Compressed Attention (HCA) hybrid architecture, DeepSeek-V4.1-Flash uses pure CSA2. At the cache-precision level, we use FP4 global KV caches during training with only marginal performance degradation. Together, CSA2 and FP4 KV caching reduce global KV cache storage to approximately 1/4 of that of DeepSeek-V4-Flash, as shown in Figure 1(b). At the deployment level, DeepSeek-V4.1-Flash, like DeepSeek-V4, uses Sliding-Window Attention (SWA) in every layer. In DeepSeek-V4, we use a hybrid strategy to balance the storage cost of persisting SWA KV caches against the computation required for exact reconstruction. Exact reconstruction requires replaying the most recent  $ L \times n_{win} $ tokens, where $ L $ is the number of layers and  $ n_{win} $ is the SWA window size. In DeepSeek-V4.1-Flash, we introduce SWA Bounded Replay, which approximately reconstructs the required SWA KV states by replaying only the most recent  $ n_{win} $ tokens. Our experiments show that this incurs only negligible performance degradation. This finding establishes a new storage–computation trade-off, allowing us to avoid persisting SWA KV cache to SSD while incurring a small amount of prefill recomputation. With SWA Bounded Replay, the persistent KV cache footprint is further reduced to approximately 1/8 of that of DeepSeek-V4-Flash. Together, these optimizations greatly ease pressure on HBM and SSD capacity, reduce deployment costs, and pave the way for deployment at a larger scale.
+
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//96314d97-3d7c-4c78-9cee-f32b59000316/markdown_1/imgs/img_in_chart_box_331_164_862_458.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-09-10T06%3A26%3A10Z%2F-1%2F%2Fa8626844bae036447950848a86454bd246814069bed9ee9c9135f330a03cd716" alt="Image" width="44%" /></div>
 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 2 | Single-token Decode FLOPs versus context length across generations of DeepSeek models. We account for compute precision by weighting BF16, FP8, and FP4 operations by 1, 0.5, and 0.25, respectively. DeepSeek-V4.1-Flash maintains nearly constant Decode FLOPs as context length increases, substantially reducing the computational cost of long-context scenarios.</div> </div>
 
-
-caching reduce global KV cache storage to approximately 1/4 of that of DeepSeek-V4-Flash, as shown in Figure 1(b). At the deployment level, DeepSeek-V4.1-Flash, like DeepSeek-V4, uses Sliding-Window Attention (SWA) in every layer. In DeepSeek-V4, we use a hybrid strategy to balance the storage cost of persisting SWA KV caches against the computation required for exact reconstruction. Exact reconstruction requires replaying the most recent  $ L \times n_{win} $ tokens, where L is the number of layers and  $ n_{win} $ is the SWA window size. In DeepSeek-V4.1-Flash, we introduce SWA Bounded Replay, which approximately reconstructs the required SWA KV states by replaying only the most recent  $ n_{win} $ tokens. Our experiments show that this incurs only negligible performance degradation. This finding establishes a new storage–computation trade-off, allowing us to avoid persisting SWA KV cache to SSD while incurring a small amount of prefill recomputation. With SWA Bounded Replay, the persistent KV cache footprint is further reduced to approximately 1/8 of that of DeepSeek-V4-Flash. Together, these optimizations greatly ease pressure on HBM and SSD capacity, reduce deployment costs, and pave the way for deployment at a larger scale.
-
 Complementing CED and CSA2, we further streamline the original DeepSeek-V4 architecture. Additionally, we upgrade the original mHC (Xie et al., 2026) design to Single-Pass mHC, with an accompanying Mega-mHC deployment kernel that halves activation memory traffic relative to the original four-kernel implementation. Furthermore, we integrate the Engram (Cheng et al., 2026b) conditional memory module to strengthen model capabilities. We also introduce the DSpark (Cheng et al., 2026a) speculative decoding architecture to improve decoding efficiency through semi-autoregressive draft generation and confidence-scheduled verification. With all the architectural improvements combined, the single-token Decode FLOPs of DeepSeek-V4.1-Flash remain nearly constant across context lengths. Figure 2 shows that extending the context length 256-fold, from 4K to 1M, increases its Decode FLOPs by only 1/4, significantly less than the growth observed for DeepSeek-V4-Flash.
 
-To fully realize the KV cache compression benefits of these architectural designs and further improve training and inference efficiency, we systematically co-optimize the training infrastructure and inference system for DeepSeek-V4.1-Flash, ensuring efficient and scalable large-scale multimodal training and long-context deployment. Training infrastructure supports disaggregated vision-encoder execution, balanced image sharding for long sequences, and cross-stage shared-state management for attention reuse. The inference system implements Encoder and De-
-
-coder SWA Bounded Replay paths. Further optimizations include communication–computation overlap, sharded Engram embedding tables, and inference kernel fusion. In particular, each CSA2 Reuse Mode layer executes with only 15 kernels during prefill and 11 during decode. We also separate long-lived global KV storage from short-lived encoder SWA KV in host memory, using bounded replay to approximately reconstruct missing encoder SWA states.
+To fully realize the KV cache compression benefits of these architectural designs and further improve training and inference efficiency, we systematically co-optimize the training infrastructure and inference system for DeepSeek-V4.1-Flash, ensuring efficient and scalable large-scale multimodal training and long-context deployment. Training infrastructure supports disaggregated vision-encoder execution, balanced image sharding for long sequences, and cross-stage shared-state management for attention reuse. The inference system implements Encoder and Decoder SWA Bounded Replay paths. Further optimizations include communication–computation overlap, sharded Engram embedding tables, and inference kernel fusion. In particular, each CSA2 Reuse Mode layer executes with only 15 kernels during prefill and 11 during decode. We also separate long-lived global KV storage from short-lived encoder SWA KV in host memory, using bounded replay to approximately reconstruct missing encoder SWA states.
 
 During pre-training, we train DeepSeek-V4.1-Flash on a large-scale multimodal corpus comprising 45T tokens. Sparse attention is trained from scratch at a sequence length of 64K, without any dense attention warmup stages. After pre-training, the model possesses native multimodal capabilities and supports contexts of up to one million tokens. In our evaluations, DeepSeek-V4.1-Flash-Base achieves world knowledge, reasoning and coding abilities comparable to DeepSeek-V4-Pro-Base, and delivers 5%–10% improvements on held-out evaluations, using only 1/3 total parameters and 1/4 activated parameters. Together, these results highlight its strong parameter efficiency and reflect improvements in training data quality for real-world deployment.
 
 Building on this base model, we conduct post-training to elicit its reasoning and agentic capabilities. In contrast to the architectural innovations described above, our post-training introduces no algorithmic innovation: the recipe follows the standard paradigm of supervised fine-tuning (SFT) followed by reinforcement learning (RL) and on-policy distillation (OPD), without any modification beyond well-established practice used in DeepSeek-V4 development (DeepSeek-AI, 2026b). All substantive changes lie instead in the data pipeline. We develop large-scale automated pipelines for data synthesis and environment construction, and progressively scale the data, tasks, and rollouts employed during RL, thereby extending the model's capabilities across textual, multimodal, and agentic domains. Figure 1(a) summarizes DeepSeek-V4.1-Flash's performance on core agentic benchmarks. Our evaluation shows that, despite its compact size, DeepSeek-V4.1-Flash exhibits a distinctive capability profile:
 
-• Reasoning. The model delivers strong reasoning ability, sustaining high accuracy on reasoning-intensive benchmarks such as mathematics and competitive programming, showing comparable performance with top open-source models, such as Kimi-K3(Team et al., 2026a) and DeepSeek-V4-Pro.
+- Reasoning. The model delivers strong reasoning ability, sustaining high accuracy on reasoning-intensive benchmarks such as mathematics and competitive programming, showing comparable performance with top open-source models, such as Kimi-K3(Team et al., 2026a) and DeepSeek-V4-Pro.
 
 - Agent. DeepSeek-V4.1-Flash achieves performance on par with closed-source frontier models across standard agentic benchmarks like Terminal-Bench 2.1 (Merrill et al., 2026), DeepSWE v1.1 (DataCurve, 2026), and AutomationBench (Shepard and Salimans, 2026). It has proven fully capable of handling everyday coding tasks and white-collar workflows. However, a gap with giant models remains on science-oriented agentic tasks, such as Terminal-Bench 4.0 (Marten et al., 2026a), that require expert-level domain knowledge.
 
-• Multimodal. Within the multimodal domain, the model surpasses top-tier open-source competitors like Kimi-K3 specifically on benchmarks evaluating visual reasoning and the interpretation of professional charts. Beyond formal metrics, it also exhibits practical utility in real-world visual agentic workflows, such as frontend development and office automation, where it can utilize rendered screen captures for visual inspection and self-correction. Nevertheless, we acknowledge that a distinct overall performance gap remains when compared to giant closed-source systems.
+- Multimodal. Within the multimodal domain, the model surpasses top-tier open-source competitors like Kimi-K3 specifically on benchmarks evaluating visual reasoning and the interpretation of professional charts. Beyond formal metrics, it also exhibits practical utility in real-world visual agentic workflows, such as frontend development and office automation, where it can utilize rendered screen captures for visual inspection and self-correction. Nevertheless, we acknowledge that a distinct overall performance gap remains when compared to giant closed-source systems.
 
-These results indicate that DeepSeek-V4.1-Flash can already match closed-source frontier models on the vast majority of benchmarks, and is capable of completing over 95% of real-world tasks. Meanwhile, its small activation footprint yields low inference latency and serving cost. We therefore believe that DeepSeek-V4.1-Flash offers a favorable trade-off between capability and efficiency, and can serve as a fast, affordable assistant supporting the daily work of a
+These results indicate that DeepSeek-V4.1-Flash can already match closed-source frontier models on the vast majority of benchmarks, and is capable of completing over 95% of real-world tasks. Meanwhile, its small activation footprint yields low inference latency and serving cost. We therefore believe that DeepSeek-V4.1-Flash offers a favorable trade-off between capability and efficiency, and can serve as a fast, affordable assistant supporting the daily work of a broad population of users. In summary, DeepSeek-V4.1-Flash simultaneously improves model intelligence and inference efficiency while reducing deployment costs. It substantially lowers the cost barrier to deploying long-horizon agents at scale and creates new opportunities for their adoption across a broader range of scenarios. DeepSeek-V4.1-Flash also serves as a new starting point for our continued scaling efforts. Building on this foundation, we will pursue the joint scaling of model architecture, pre-training, and post-training to further explore the frontier of model intelligence.
+
+## 2. Architecture
+
+### 2.1. Overview
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4d26a5f5-602c-4234-9592-d3e826803120/markdown_0/imgs/img_in_image_box_140_168_1050_630.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-09-10T06%3A26%3A09Z%2F-1%2F%2Fd87b42f00be09dc66deb43a13fb861594c111794584a51c3a2b2ee0fbd2a80ec" alt="Image" width="76%" /></div>
 
@@ -124,17 +124,9 @@ These results indicate that DeepSeek-V4.1-Flash can already match closed-source 
 <div style="text-align: center;"><div style="text-align: center;">Figure 3 | Overall architecture of DeepSeek-V4.1-Flash. The 40-layer network is divided into a causal encoder and a decoder, each with 20 layers. All feed-forward layers use standard DeepSeekMoE. The first two encoder layers use sliding window attention (SWA); the rest use Compressed Sparse Attention 2 (CSA2), with CSA2 (ratio, mode) specifying the compression ratio and mode. The model also uses Single-Pass mHC, Engram, DSpark, and a Hierarchical Sparse Indexer.</div> </div>
 
 
-broad population of users. In summary, DeepSeek-V4.1-Flash simultaneously improves model intelligence and inference efficiency while reducing deployment costs. It substantially lowers the cost barrier to deploying long-horizon agents at scale and creates new opportunities for their adoption across a broader range of scenarios. DeepSeek-V4.1-Flash also serves as a new starting point for our continued scaling efforts. Building on this foundation, we will pursue the joint scaling of model architecture, pre-training, and post-training to further explore the frontier of model intelligence.
-
-## 2. Architecture
-
-### 2.1. Overview
-
 DeepSeek-V4.1-Flash is a multimodal mixture-of-experts (MoE) Transformer that takes images and text as input and generates text autoregressively. Its language backbone comprises 40 causal Transformer layers, organized into a 20-layer causal encoder followed by a 20-layer decoder. Each layer incorporates both global attention and sliding window attention (SWA), except for the first two layers, which use SWA only. A vision encoder and an MLP projector convert images into visual embeddings that are processed jointly with text embeddings, with multimodal data incorporated from the start of language-model pre-training. Overall, DeepSeek-V4.1-Flash has 552B backbone parameters and 196B Engram parameters, activating 8B parameters per token during prefill and 16B during decode. Figure 3 illustrates the overall architecture of DeepSeek-V4.1-Flash.
 
-The Causal Encoder-Decoder (CED) architecture and Compressed Sparse Attention 2 (CSA2)
-
-address complementary costs of long-context inference. CED constructs the decoder’s global key-value (KV) cache from encoder outputs, allowing most prompt tokens to bypass full decoder computation while retaining layer-local sliding-window attention. This nearly halves prefill computation, lowering the cost of processing new or uncached inputs in agentic workloads with growing contexts. CSA2 shares global KV across layers to reduce cache storage and reuses sparse selections to reduce indexing work. In the decoder, a Hierarchical Sparse Indexer restricts later indexes to a candidate pool selected by an earlier indexer, further reducing the number of entries scored per query.
+The Causal Encoder-Decoder (CED) architecture and Compressed Sparse Attention 2 (CSA2) address complementary costs of long-context inference. CED constructs the decoder’s global key-value (KV) cache from encoder outputs, allowing most prompt tokens to bypass full decoder computation while retaining layer-local sliding-window attention. This nearly halves prefill computation, lowering the cost of processing new or uncached inputs in agentic workloads with growing contexts. CSA2 shares global KV across layers to reduce cache storage and reuses sparse selections to reduce indexing work. In the decoder, a Hierarchical Sparse Indexer restricts later indexes to a candidate pool selected by an earlier indexer, further reducing the number of entries scored per query.
 
 We retain the shared and fine-grained routed experts of DeepSeekMoE (Dai et al., 2024), and introduce modality-specific load balancing (Wang et al., 2024a) for image and text tokens. SinglePass mHC (Xie et al., 2026) revises residual-stream mixing to enable more efficient kernel fusion, and Engram (Cheng et al., 2026b) adds sparsely accessed conditional memory. We omit the MTP module during backbone pre-training and use DSpark (Cheng et al., 2026a) for speculative decoding. We train DSpark separately after the backbone pre-training stage. Additionally, we compress the main KV cache to FP4 to further reduce storage overhead. The following sections describe these components and the corresponding optimization changes.
 
@@ -142,9 +134,9 @@ We retain the shared and fine-grained routed experts of DeepSeekMoE (Dai et al.,
 
 The multimodal input pathway comprises a vision encoder and an MLP projector. For each input image, the vision encoder produces a spatial grid of visual features. A  $ 3 \times 3 $ pixel-unshuffle operation then rearranges each local neighborhood along the channel dimension, reducing the spatial resolution before the MLP projector maps the features to the hidden dimension of the language backbone. Finally, the resulting visual embeddings are inserted at the corresponding image-token positions in the input embedding sequence and processed jointly with text embeddings by the language backbone.
 
-DeepSeek-ViT We train a vision encoder named DeepSeek-ViT from scratch to natively process images at varying resolutions. We build DeepSeek-ViT on the Vision Transformer (Dosovitskiy et al., 2021) architecture with several modifications. To accommodate inputs of arbitrary resolutions, we replace standard absolute positional embeddings with 2D-RoPE. To align the ViT more closely with LLM design principles, we replace the patch embedding layer's convolution with a linear projection to ensure compatibility with the Muon optimizer. We also adopt RMSNorm (Zhang and Sennrich, 2019) for normalization and SwiGLU (Shazeer, 2020) as the activation function. Before feeding visual features into the LLM, we apply a pixel-unshuffle operation with  $ 3 \times 3 $ downsampling to reduce the visual token count by a factor of nine, effectively supporting input resolutions up to approximately  $ 1344 \times 1344 $ pixels.
+**DeepSeek-ViT** We train a vision encoder named DeepSeek-ViT from scratch to natively process images at varying resolutions. We build DeepSeek-ViT on the Vision Transformer (Dosovitskiy et al., 2021) architecture with several modifications. To accommodate inputs of arbitrary resolutions, we replace standard absolute positional embeddings with 2D-RoPE. To align the ViT more closely with LLM design principles, we replace the patch embedding layer's convolution with a linear projection to ensure compatibility with the Muon optimizer. We also adopt RMSNorm (Zhang and Sennrich, 2019) for normalization and SwiGLU (Shazeer, 2020) as the activation function. Before feeding visual features into the LLM, we apply a pixel-unshuffle operation with  $ 3 \times 3 $ downsampling to reduce the visual token count by a factor of nine, effectively supporting input resolutions up to approximately  $ 1344 \times 1344 $ pixels.
 
-Multimodal Auxiliary-loss-free Load Balancing for MoEs Image and text tokens exhibit distinct representation distributions and may induce different expert-routing preferences in MoEs. Balancing their aggregate load may therefore obscure modality-specific imbalance. To address this issue, we extend auxiliary-loss-free load balancing (Wang et al., 2024a) by maintaining separate expert-wise correction biases for text and image tokens. During routing, each token uses the correction biases associated with its modality for expert selection, while the original routing scores are retained for weighting the selected expert outputs. After each training step, the two sets of biases are updated independently according to their respective expert loads. This design balances expert utilization within each modality and contributes to stable and efficient multimodal training.
+**Multimodal Auxiliary-loss-free Load Balancing for MoEs** Image and text tokens exhibit distinct representation distributions and may induce different expert-routing preferences in MoEs. Balancing their aggregate load may therefore obscure modality-specific imbalance. To address this issue, we extend auxiliary-loss-free load balancing (Wang et al., 2024a) by maintaining separate expert-wise correction biases for text and image tokens. During routing, each token uses the correction biases associated with its modality for expert selection, while the original routing scores are retained for weighting the selected expert outputs. After each training step, the two sets of biases are updated independently according to their respective expert loads. This design balances expert utilization within each modality and contributes to stable and efficient multimodal training.
 
 ### 2.2. Causal Encoder-Decoder (CED)
 
@@ -154,7 +146,7 @@ For global attention, CED treats the bottom $L/2$ layers of the Transformer as t
 
  $$ C_{l}=H_{L/2}W_{l}^{K V},\quad Z_{l}=H_{L/2}W_{l}^{Z},\quad l>\frac{L}{2}, $$ 
 
-where C and Z represent the KV entries and their corresponding compression weights, respectively. This design allows CED to compute only the first half of the layers during the prefill phase, acquiring the upper-layer global KV cache with minimal computational cost.
+where $C$ and $Z$ represent the KV entries and their corresponding compression weights, respectively. This design allows CED to compute only the first half of the layers during the prefill phase, acquiring the upper-layer global KV cache with minimal computational cost.
 
 For sliding window attention (SWA), CED maintains the conventional layer-wise computation across all layers. Specifically, for any layer $l$, the local keys and values are derived directly from the current layer's hidden state $H_{l}$. This design effectively increases the computational depth of local KV generation. However, maintaining this layer-wise computation necessitates an SWA replay process. During the prefill phase, computing the SWA KV cache for the decoder requires processing an additional $n_{\mathrm{win}} \times L/2$ tokens (where $n_{\mathrm{win}}$ denotes the window size). For multi-turn interactions with short prompts per turn, this computational overhead in the decoder becomes non-negligible. Fortunately, prior work (Chen et al., 2025) has shown that the actual effective receptive field of SWA is much smaller than the theoretical $n_{\mathrm{win}} \times L/2$. Motivated by this observation, we introduce Decoder SWA Bounded Replay, which only prefills the last $n_{\mathrm{win}}$ tokens of the prompt for the SWA computation, thereby significantly reducing the computational cost. Further details are provided in Section 3.2.2.
 
@@ -162,7 +154,7 @@ Overall, for a sequence length  $ N \gg n_{\text{win}} $, CED reduces the prefil
 
 ### 2.3. Compressed Sparse Attention 2 (CSA2)
 
-Serving long contexts requires controlling both KV cache storage and attention computation. These costs can be reduced along three multiplicative dimensions: the entry size, where GQA (Ainslie et al., 2023) reduces the number of KV heads and MLA (DeepSeek-AI, 2024) shares a small latent across heads; the sequence dimension, where every m tokens are compressed into one entry, like CSA and HCA in DeepSeek-V4 (DeepSeek-AI, 2026b); and the layer dimension, where some layers reuse the caches (Brandon et al., 2024) and selections of other layers instead of keeping their own, or are replaced altogether by more efficient layers. Prior work has shown that compression along the layer dimension is effective: IndexCache (Bai et al., 2026) reuses Top-K indices across layers to cut indexer computation; YOIO (Sun et al., 2026b) computes the sparse routing once and shares it across all layers; and HySparse (Gao et al., 2026) lets sparse layers reuse the KV cache of dense layers. However, index reuse alone saves no main
+Serving long contexts requires controlling both KV cache storage and attention computation. These costs can be reduced along three multiplicative dimensions: the entry size, where GQA (Ainslie et al., 2023) reduces the number of KV heads and MLA (DeepSeek-AI, 2024) shares a small latent across heads; the sequence dimension, where every $m$ tokens are compressed into one entry, like CSA and HCA in DeepSeek-V4 (DeepSeek-AI, 2026b); and the layer dimension, where some layers reuse the caches (Brandon et al., 2024) and selections of other layers instead of keeping their own, or are replaced altogether by more efficient layers. Prior work has shown that compression along the layer dimension is effective: IndexCache (Bai et al., 2026) reuses Top-K indices across layers to cut indexer computation; YOIO (Sun et al., 2026b) computes the sparse routing once and shares it across all layers; and HySparse (Gao et al., 2026) lets sparse layers reuse the KV cache of dense layers. However, index reuse alone saves no main
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//ec0e17c1-4521-4464-a41a-d99dcecf0435/markdown_0/imgs/img_in_image_box_140_169_1048_455.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-09-10T06%3A26%3A09Z%2F-1%2F%2F9a6ac128d2d937e67bb1d3605b74930d13f73246f731d6d00d9ad0728b932c03" alt="Image" width="76%" /></div>
 
@@ -182,27 +174,24 @@ Sections 2.3.1 and 2.3.2 describe the cross-layer reuse strategies and the Hiera
 
 Each CSA2 layer is statically assigned one of three modes: Full, Reindex, or Reuse. In all three modes, the layer computes its own query and SWA KV and uses them together with the selected main KV entries to produce a new attention output. The modes differ in how they obtain main KV, indexer K, and Top-K indices. Figure 4 illustrates the three modes.
 
-Full Mode. The layer computes its own main KV and indexer Q, projects indexer K from that main KV, and runs the indexer to produce fresh Top-K indices. It therefore executes the complete CSA2 computation path and has the same component responsibilities as a complete
+**Full Mode**. The layer computes its own main KV and indexer Q, projects indexer K from that main KV, and runs the indexer to produce fresh Top-K indices. It therefore executes the complete CSA2 computation path and has the same component responsibilities as a complete CSA layer in DeepSeek-V4.
+
+**Reindex Mode**. The layer reuses the most recent available  $ \underline{\text{main KV}} $ from a preceding layer together with its corresponding  $ \underline{\text{indexer K}} $. The indexer computes its own query, rescores the reused keys, and produces fresh Top-K indices. This allows the sparse selection to change across layers while main KV and indexer K remain shared.
+
+**Reuse Mode**. The layer reuses the most recent available  $ \underline{\text{main KV}} $ and the latest  $ \underline{\text{Top-K indices}} $ computed against that main KV by a preceding layer in Full or Reindex Mode. It performs attention using this selection without computing indexer Q or evaluating index scores.
+
+Sharing main KV and indexer K reduces cache storage, while reusing Top-K indices avoids additional indexer computation. Reindex Mode preserves cache sharing while allowing the selected entries to change across layers. When CSA2 is combined with CED, the decoder layer assigned to Full Mode computes its own global KV from the hidden state of the  $ (L/2) $-th layer, i.e. the last layer of the causal encoder. The Reindex and Reuse Modes are unchanged.
+
+#### 2.3.2. Hierarchical Sparse Indexer
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//ec0e17c1-4521-4464-a41a-d99dcecf0435/markdown_1/imgs/img_in_image_box_140_167_1051_569.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-09-10T06%3A26%3A10Z%2F-1%2F%2F70ec251fb903aa5967613c47bf09de9c11467ca2b1c1230cff037ad6470aeb5c" alt="Image" width="76%" /></div>
 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 5 | Hierarchical Sparse Indexer. Each square represents a position; green squares mark selected indices, and blue rectangles mark blocks selected based on their maximum indexer scores. The decoder's first CSA2 layer in Full mode selects its own Top-512 indices and builds a shared candidate pool from the selected blocks for subsequent layers. CSA2 layers in Reindex mode then select their Top-512 indices from this pool.</div> </div>
 
+<br>
 
-#### CSA layer in DeepSeek-V4.
-
-Reindex Mode. The layer reuses the most recent available  $ \underline{\text{main KV}} $ from a preceding layer together with its corresponding  $ \underline{\text{indexer K}} $. The indexer computes its own query, rescores the reused keys, and produces fresh Top-K indices. This allows the sparse selection to change across layers while main KV and indexer K remain shared.
-
-Reuse Mode. The layer reuses the most recent available  $ \underline{\text{main KV}} $ and the latest  $ \underline{\text{Top-K indices}} $ computed against that main KV by a preceding layer in Full or Reindex Mode. It performs attention using this selection without computing indexer Q or evaluating index scores.
-
-Sharing main KV and indexer K reduces cache storage, while reusing Top-K indices avoids additional indexer computation. Reindex Mode preserves cache sharing while allowing the selected entries to change across layers. When CSA2 is combined with CED, the decoder layer assigned to Full Mode computes its own global KV from the hidden state of the  $ (L/2) $-th layer, i.e. the last layer of the causal encoder. The Reindex and Reuse Modes are unchanged.
-
-#### 2.3.2. Hierarchical Sparse Indexer
-
-Cross-layer index reuse reduces the number of indexer evaluations, but the remaining indexers still score the full causally visible context. For extremely long contexts, this cost remains a major computational bottleneck. Prior work introduced indexer sparsity by scoring and pruning pooled block representations before token-level indexing (Xu et al., 2026b). We find that in the decoder, information from shallower indexers can naturally be used to restrict the candidates considered by deeper indexers without adding any extra state. We therefore introduce the Hierarchical Sparse Indexer, which is used only in the decoder of CED to reduce this repeated scoring during decode. For each query, the first layer assigned to Full Mode constructs a candidate pool that later re-indexing layers use as their search domain. For a fixed candidate pool size, this changes the per-query cost of deeper indexers from linear in-context length to
-
-constant. The mechanism is training-aware and introduced in post-training: the candidate restriction is applied identically during training and inference, so deeper indexers are optimized under the same search domain they use at inference. Figure 5 illustrates this process.
+Cross-layer index reuse reduces the number of indexer evaluations, but the remaining indexers still score the full causally visible context. For extremely long contexts, this cost remains a major computational bottleneck. Prior work introduced indexer sparsity by scoring and pruning pooled block representations before token-level indexing (Xu et al., 2026b). We find that in the decoder, information from shallower indexers can naturally be used to restrict the candidates considered by deeper indexers without adding any extra state. We therefore introduce the Hierarchical Sparse Indexer, which is used only in the decoder of CED to reduce this repeated scoring during decode. For each query, the first layer assigned to Full Mode constructs a candidate pool that later re-indexing layers use as their search domain. For a fixed candidate pool size, this changes the per-query cost of deeper indexers from linear in-context length to constant. The mechanism is training-aware and introduced in post-training: the candidate restriction is applied identically during training and inference, so deeper indexers are optimized under the same search domain they use at inference. Figure 5 illustrates this process.
 
 This first Full Mode layer scores all causally visible main KV positions and produces the Top-K indices for its own attention. It also performs blockwise candidate selection: each block is assigned the maximum index score among its positions, and the blocks with the highest scores are selected. It then collects the positions covered by the selected blocks into a candidate pool larger than the final Top-K set. For example, selecting 2,048 blocks with 8 positions each yields 16,384 candidate positions. This pool defines where later indexers search; the final Top-K selection determines which main KV entries each layer reads.
 
@@ -222,23 +211,20 @@ where  $ A_l \in \mathbb{R}^{1 \times n} $,  $ C_l \in \mathbb{R}^{n \times 1} $
 
 Ideally, the residual transformation between two blocks is a single map from  $ (X_{l-1}, Y_{l-1}) $ to  $ (X_l, \hat{X}_l) $, where  $ \hat{X}_l = A_l X_l $ is the current block input and  $ Y_{l-1} = \mathcal{F}_{l-1}(\hat{X}_{l-1}) $ is the previous block output. Such a map requires  $ (n+1)d $ reads and  $ (n+1)d $ writes, giving a lower bound of  $ (2n+2)d $ on activation memory traffic. In practice, DeepSeek-V4 uses a multi-pass implementation of (2), with three kernels that execute sequentially due to data dependencies:
 
- $$ X_{l}=B_{l-1}X_{l-1}+C_{l-1}Y_{l-1} $$ 
+$$
+\begin{aligned}
+X_l &= B_{l-1} X_{l-1} + C_{l-1} Y_{l-1}
+&& \text{Residual update, contraction over } n && (3) \\
+(A_l, B_l, C_l) &= \mathcal{H}(X_l)
+&& \text{Coefficients, contraction over } nd && (4) \\
+\hat{X}_l &= A_l X_l
+&& \text{Input mixing, contraction over } n && (5)
+\end{aligned}
+$$
 
- $$ \mathrm{R e s i d u a l~u p d a t e,c o n t r a c t i o n~o v e r}n $$ 
+The three kernels read  $ (n+1)d $, $nd$ and $nd$ values respectively and write  $ (n+1)d $ in total. Including the pre-norm in  $ \mathcal{F}_l $, the total activation memory traffic is  $ (4n+4)d $, twice the lower bound.
 
- $$ \left(A_{l},B_{l},C_{l}\right)=\mathcal{H}(X_{l}) $$ 
-
- $$  Coefficients,\\ contraction~over~nd $$ 
-
- $$ \hat{X}_{l}=A_{l}X_{l} $$ 
-
- $$ \mathrm{I n p u t~m i x i n g,c o n t r a c t i o n~o v e r}n $$ 
-
-The three kernels read  $ (n+1)d $, nd and nd values respectively and write  $ (n+1)d $ in total. Including the pre-norm in  $ \mathcal{F}_l $, the total activation memory traffic is  $ (4n+4)d $, twice the lower bound.
-
-In $\mathcal{H}$, the normalization weights are folded into the projection weights offline, and the RMS division is applied after the projection. Two of the three stages can therefore share one traversal of the residual: the residual update does not require a reduction across the hidden dimension, so each tile of $X_{l}$ can be computed and immediately used to accumulate the projection outputs.
-
-and the sum of squares needed to compute the RMS. Input mixing cannot be fused into this pass because  $ A_{l} $ is not available until the reduction over all hidden tiles is complete. It therefore requires a second read of  $ X_{l} $. This second pass can also incorporate input pre-norm. This two-pass implementation would require  $ (3n + 2)d $ activation reads and writes in total, one additional read of  $ X_{l} $ compared with the lower bound.
+In $\mathcal{H}$, the normalization weights are folded into the projection weights offline, and the RMS division is applied after the projection. Two of the three stages can therefore share one traversal of the residual: the residual update does not require a reduction across the hidden dimension, so each tile of $X_{l}$ can be computed and immediately used to accumulate the projection outputs.and the sum of squares needed to compute the RMS. Input mixing cannot be fused into this pass because  $ A_{l} $ is not available until the reduction over all hidden tiles is complete. It therefore requires a second read of  $ X_{l} $. This second pass can also incorporate input pre-norm. This two-pass implementation would require  $ (3n + 2)d $ activation reads and writes in total, one additional read of  $ X_{l} $ compared with the lower bound.
 
 We therefore introduce Single-Pass mHC, which shifts the input-mixing coefficients by one block, i.e. every block consumes the mixing coefficients produced by the previous one, so that the above dependency disappears:
 
@@ -274,9 +260,7 @@ To enable FP4 main KV cache storage in DeepSeek-V4.1-Flash, we introduce QAT dur
 
 Building upon the optimization configuration used in DeepSeek-V4, we make some new modifications to better align with the architectural design.
 
-First, we use head-wise Muon, where Query weights are split by head before applying the
-
-Muon update. Here, we briefly discuss the motivation for such a design. By viewing Muon as a preconditioned gradient descent, vanilla Muon uses one preconditioner for all heads, whereas head-wise Muon provides different preconditioners for different heads. This design can better handle the heterogeneity across attention heads (Zhang et al., 2024; Zhang, 2026, Section 3). As a result, we observe that head-wise Muon outperforms vanilla Muon. The empirical advantage of head-wise Muon is also validated in GLM 5 (Zeng et al., 2026) and Kimi-K3 (Team et al., 2026a).
+First, we use head-wise Muon, where Query weights are split by head before applying the Muon update. Here, we briefly discuss the motivation for such a design. By viewing Muon as a preconditioned gradient descent, vanilla Muon uses one preconditioner for all heads, whereas head-wise Muon provides different preconditioners for different heads. This design can better handle the heterogeneity across attention heads (Zhang et al., 2024; Zhang, 2026, Section 3). As a result, we observe that head-wise Muon outperforms vanilla Muon. The empirical advantage of head-wise Muon is also validated in GLM 5 (Zeng et al., 2026) and Kimi-K3 (Team et al., 2026a).
 
 Second, applying Adam to the newly introduced Engram parameters substantially increases the optimizer-state memory footprint. To reduce memory usage during training, we instead optimize the Engram embedding tables, token embedding, and prediction head using a momentum-based update followed by Sinkhorn balancing. Sinkhorn balancing has previously been applied to linear-layer weight matrices in SinkGD (Scetbon et al., 2025); here, we extend it to these large parameter matrices. Like Muon, this approach requires only a momentum buffer while empirically outperforming Adam.
 
@@ -292,47 +276,39 @@ Thus, the procedure approximately equalizes the row-wise and column-wise RMS of 
 
 More broadly, Sinkhorn balancing is closely related to optimizers that exploit matrix or tensor axis structure (Shazeer and Stern, 2018; Zhang et al., 2025a; Wen et al., 2025; Glentis et al., 2025; Deng et al., 2026; Yuan et al., 2026; Xu et al., 2026a). For example, Adafactor (Shazeer and Stern, 2018; Zhang et al., 2025a; Wen et al., 2025a; Glenis et al., 2025a; Deng et al., 2026; Yuan et al., 2026a).
 
-Algorithm 1 Momentum update with Sinkhorn balancing
+<div style="border-top: 2px solid #222; margin: 1.2em 0 0;"></div>
 
-Require: Weight  $ W_t \in \mathbb{R}^{m \times n} $, gradient  $ G_t $, momentum  $ M_{t-1} $, momentum coefficient  $ \beta $, base learning rate  $ \eta_t $, learning-rate correction  $ \gamma $, numerical constants  $ \varepsilon $ and  $ \tau $, and an odd number of normalization steps K
+**Algorithm 1** Momentum update with Sinkhorn balancing
 
-1:  $ M_t \leftarrow \beta M_{t-1} + (1-\beta)G_t $
+<div style="border-top: 1px solid #222; margin: 4px 0 8px;"></div>
 
-2:  $ \widehat{G}_t \leftarrow \beta M_t + (1-\beta)G_t $  $ \triangleright $ Nesterov momentum
+**Require:** Weight $W_t \in \mathbb{R}^{m \times n}$, gradient $G_t$, momentum $M_{t-1}$, momentum coefficient $\beta$, base learning rate $\eta_t$, learning-rate correction $\gamma$, numerical constants $\varepsilon$ and $\tau$, and an odd number of normalization steps $K$
 
-3:  $ \rho_i \leftarrow \|\widehat{G}_{t,i,:}\|_2 $ and  $ \bar{\rho} \leftarrow \frac{1}{m} \sum_{i=1}^m \rho_i $
+$$
+\begin{aligned}
+1:\quad & M_t \leftarrow \beta M_{t-1} + (1-\beta) G_t \\
+2:\quad & \widehat{G}_t \leftarrow \beta M_t + (1-\beta) G_t && \triangleright\ \text{Nesterov momentum} \\
+3:\quad & \rho_i \leftarrow \|\widehat{G}_{t,i,:}\|_2 \text{ and } \bar{\rho} \leftarrow \frac{1}{m} \sum_{i=1}^{m} \rho_i \\
+4:\quad & U^{(0)} \leftarrow \widehat{G}_t \\
+5:\quad & \text{Set } U_{i,:}^{(0)} \leftarrow 0 \text{ if } \rho_i \leq \tau \bar{\rho} && \triangleright\ \text{Mask near-zero rows} \\
+6:\quad & \textbf{for } k = 1, \ldots, K \textbf{ do} \\
+7:\quad & \quad \textbf{if } k \text{ is odd then} \\
+8:\quad & \quad\quad \textbf{for all } i = 1, \ldots, m \textbf{ do} \\
+9:\quad & \quad\quad\quad U_{i,:}^{(k)} \leftarrow U_{i,:}^{(k-1)} / (\|U_{i,:}^{(k-1)}\|_2 + \varepsilon) \\
+10:\quad & \quad\quad \textbf{end for} \\
+11:\quad & \quad \textbf{else} \\
+12:\quad & \quad\quad \textbf{for all } j = 1, \ldots, n \textbf{ do} \\
+13:\quad & \quad\quad\quad U_{:,j}^{(k)} \leftarrow U_{:,j}^{(k-1)} / (\|U_{:,j}^{(k-1)}\|_2 + \varepsilon) \\
+14:\quad & \quad\quad \textbf{end for} \\
+15:\quad & \quad \textbf{end if} \\
+16:\quad & \textbf{end for} \\
+17:\quad & \Delta_t \leftarrow \sqrt{n}\, U^{(K)} && \triangleright\ \text{Convert unit row } \ell_2 \text{ norm to unit row RMS} \\
+18:\quad & \widetilde{\eta}_t \leftarrow \gamma \eta_t && \triangleright\ \text{Match the update magnitude of Adam} \\
+19:\quad & W_{t+1} \leftarrow W_t - \widetilde{\eta}_t \Delta_t
+\end{aligned}
+$$
 
-4:  $ U^{(0)} \leftarrow \widehat{G}_t $
-
-5: Set  $ U_{i,:}^{(0)} \leftarrow 0 $ if  $ \rho_i \leq \tau \bar{\rho} $  $ \triangleright $ Mask near-zero rows
-
-6: for  $ k = 1, \ldots, K $ do
-
-7: if k is odd then
-
-8: for all  $ i = 1, \ldots, m $ do
-
-9:  $ U_{i,:}^{(k)} \leftarrow U_{i,:}^{(k-1)} / (\|U_{i,:}^{(k-1)}\|_2 + \varepsilon) $
-
-10: end for
-
-11: else
-
-12: for all  $ j = 1, \ldots, n $ do
-
-13:  $ U_{:,j}^{(k)} \leftarrow U_{:,j}^{(k-1)} / (\|U_{:,j}^{(k-1)}\|_2 + \varepsilon) $
-
-14: end for
-
-15: end if
-
-16: end for
-
-17:  $ \Delta_t \leftarrow \sqrt{n} U^{(K)} $  $ \triangleright $ Convert unit row  $ \ell_2 $ norm to unit row RMS
-
-18:  $ \widetilde{\eta}_t \leftarrow \gamma \eta_t $  $ \triangleright $ Match the update magnitude of Adam
-
-19:  $ W_{t+1} \leftarrow W_t - \widetilde{\eta}_t \Delta_t $
+<div style="border-top: 2px solid #222; margin: 0 0 1.2em;"></div>
 
 Stern, 2018) conducts row- and column-wise normalization in a different manner, and Adam-mini (Zhang et al., 2025a) uses an alternative row-wise normalization for embedding tables and prediction head. These normalization strategies may differ in optimization performance and communication overhead. We leave more detailed investigation as a future direction.
 
@@ -628,7 +604,7 @@ Our post-training evaluation focuses primarily on reasoning and agentic capabili
 
 - Cyber security: SEC-Bench Pro version 260505 (Lee et al., 2026), CyberGym (Wang et al., 2026c), and ExploitGym (Wang et al., 2026b).
 
-• General agent: the public evaluation set of AutomationBench v1.0.6 (Shepard and Salimans, 2026), Agents' Last Exam (Sun et al., 2026a) (ALE-CLI).
+- General agent: the public evaluation set of AutomationBench v1.0.6 (Shepard and Salimans, 2026), Agents' Last Exam (Sun et al., 2026a) (ALE-CLI).
 
 - Visual agent: Chartography (Garre et al., 2026), BabyVision (Chen et al., 2026), main set of ZeroBench (Roberts et al., 2025).
 
@@ -957,17 +933,17 @@ All scaffolds run in Linux task containers using the shared evaluation settings 
 
 Note. Average is computed from the unrounded Pass@1 scores of the four versions.
 
-• Claude Code (v2.1.105, v2.1.238, v2.1.251, v2.1.259). We use the Claude Agent SDK with each version's native tool interface. Table 4 reports v2.1.251; Table 5 compares all four versions.
+- Claude Code (v2.1.105, v2.1.238, v2.1.251, v2.1.259). We use the Claude Agent SDK with each version's native tool interface. Table 4 reports v2.1.251; Table 5 compares all four versions.
 
-• Codex (v0.147.0). We use standard app-server mode with adapted tool schemas.
+- Codex (v0.147.0). We use standard app-server mode with adapted tool schemas.
 
-• OpenCode (v1.18.15). We use the build agent with shell and file tools, and native task delegation.
+- OpenCode (v1.18.15). We use the build agent with shell and file tools, and native task delegation.
 
 - Pi (v0.84.2). We use RPC mode with file and shell tools plus a search extension exposing search, open_page, and find_in_page.
 
 - mini-SWE. We use the mini_swe_v2 port $ ^{1} $ with a single bash tool, requiring a tool call each turn and a submission marker to finish.
 
-• DeepSeek Harness (DSH). We use  $ \underline{\text{Minimal}} $ with a single bash tool;  $ \underline{\text{Standard}} $ with the full sdk profile and 26 initial function tools, including web search and fetch; and  $ \underline{\text{PTC}} $ with run_code for TypeScript programs using 24 underlying tools. Standard and PTC use v0.1.1+ custom.202609011522.
+- DeepSeek Harness (DSH). We use  $ \underline{\text{Minimal}} $ with a single bash tool;  $ \underline{\text{Standard}} $ with the full sdk profile and 26 initial function tools, including web search and fetch; and  $ \underline{\text{PTC}} $ with run_code for TypeScript programs using 24 underlying tools. Standard and PTC use v0.1.1+ custom.202609011522.
 
 ### B.2. Reasoning Efforts across Scaffolds
 
