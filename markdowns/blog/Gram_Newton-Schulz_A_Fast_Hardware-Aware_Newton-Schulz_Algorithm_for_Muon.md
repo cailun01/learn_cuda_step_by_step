@@ -6,6 +6,8 @@ Jack Zhang, Noah Amsel, Berlin Chen, Tri Dao · 2026
 
 Muon is becoming the optimizer of choice for training state-of-the-art language models like Kimi K2 Thinking 1 and GLM-5. 2 Compared to AdamW, Muon needs fewer optimizer steps to reach a given loss, but each step is more expensive. This overhead is due to Muon’s Newton-Schulz orthogonalization procedure, a cubic time matrix operation not present in older optimizers.
 
+![Figure 1:](../../imgs/Gram_Newton-Schulz_imgs/fig01_optimizer_step_b300.png)
+
 Figure 1: AdamW vs. Muon: Wall clock time of optimizer step across Llama model sizes, benchmarked on B300.
 
 Muon’s superior optimization quality justifies its more expensive optimizer step. However, as model size scales up, the overhead of computing each Muon step grows rapidly. Traditional optimization methods (SGD, AdamW) perform element-wise operations, such as updating the momentum or rescaling it by the second moment. For a weight matrix of size $n \times m$, performing the optimizer step takes $O(mn)$ time given the gradient matrix as input. In contrast, many modern optimizers (Muon, 3 Scion, 4 Dion, 5 SOAP, 6 Shampoo, 7 SPlus, 8 etc.) use orthogonalization or higher-order preconditioning to compute the update to the weights at each training step. These methods require matrix multiplications that cost $O(mn^2)$ time (assuming $n \leq m$). Therefore, the runtime of each call to the optimizer is far greater than for AdamW. Depending on the training setup (global batch size, cluster size, and parallelism settings), Newton-Schulz accounts for between 2% and 17% of end-to-end wall clock time.
@@ -195,6 +197,8 @@ In practice, when $\alpha=1$, we fall back to standard Newton-Schulz with our sy
 
 Let’s try training a transformer LLM with Muon using Naive Gram Newton-Schulz:
 
+![Figure 2:](../../imgs/Gram_Newton-Schulz_imgs/fig02_llama430_no_reset.png)
+
 Figure 2: Naive Gram Newton-Schulz on Llama-430M.
 
 This is no good. Not only do we get loss spikes, but eventually, the output of Gram Newton-Schulz is full of Infs! While Gram Newton-Schulz is mathematically equivalent to standard Newton-Schulz in exact arithmetic, it behaves differently in finite precision, especially in half precision.
@@ -209,11 +213,15 @@ If $\mathbf X = \mathbf U \mathbf \Sigma \mathbf V^\top$ is the SVD of the input
 
 To see how things should look, let’s start by running Naive Gram Newton-Schulz in full `float64` precision for $10$ steps. We will use a synthetic input—a $128 \times 512$ matrix with an exponentially decaying spectrum. In order to make our plots more readable, with smooth monotonic curves, the experiments in this section use the coefficients $(a_t, b_t, c_t) = (\tfrac{15}8, \tfrac{10}8, \tfrac38)$ at every iteration. The numerical behavior we observe will generalize to other coefficients; those used in practice (like You Jiacheng’s 19 or Polar Express 12) will blow up at an even earlier iteration, matching the behavior we observe in training. Even though our method does not need to compute the intermediate matrices $\mathbf X_1, \ldots, \mathbf X_{T-1}$, we do so here for demonstration using the formula $\mathbf X_t = \mathbf Q_t \mathbf X_0$, where we label the input $\mathbf X_0$ for clarity.
 
+![Figure 3:](../../imgs/Gram_Newton-Schulz_imgs/fig03_f64_diagnostics.gif)
+
 Figure 3: Evolution of eigenvalues of $\mathbf R_t$, $\mathbf Q_t$, and $\mathbf X_t$ in Float64 in Naive Gram Newton-Schulz with coefficients $(\tfrac{15}8, \tfrac{10}8, \tfrac38)$.
 
 Initially, we have $r_0 = x_0^2$, and $q_0 = 1$. As the algorithm proceeds, we know that $x_t \to 1$, so we expect $r_t \to 1$ and $q_t = x_t / x_0 \to 1/x_0 = r_0^{-1/2}$ as per Theorem 1. Note that if $x_0$ is close to 1, the method converges quickly, while if $x_0$ is close to zero, it converges slowly. After 10 iterations, the spectrum of $\mathbf X_t$ is visually indistinguishable from $1$, as expected.
 
 Now let’s repeat the experiment using `bfloat16` instead of `float64` arithmetic:
+
+![Figure 4:](../../imgs/Gram_Newton-Schulz_imgs/fig04_bf16_diagnostics.gif)
 
 Figure 4: Evolution of eigenvalues of $\mathbf R_t$, $\mathbf Q_t$, and $\mathbf X_t$ in BFloat16 in Naive Gram Newton-Schulz with coefficients $(\tfrac{15}8, \tfrac{10}8, \tfrac38)$.
 
@@ -230,17 +238,23 @@ The main cause of divergence is the presence of negative eigenvalues in the Gram
 
 If you look closely, you can see that the trouble begins in $\mathbf R_t$. By construction, $r_t = x_t^2 \geq 0$, so in exact arithmetic, $\mathbf R_t$ should be a positive semidefinite matrix. However, when using `bfloat16`, our plots show that $\mathbf R_t$ has negative eigenvalues! Because $\mathbf X_0$ is numerically low rank, $\mathbf R_0 = \mathbf X_0 \mathbf X_0^\top$ has eigenvalues that are numerically equal to zero, and in `bfloat16`, a number like $-10^{-5}$ is numerically equal to zero. Let’s transform the y-axis to emphasize values close to zero and replot this:
 
+![Figure 5:](../../imgs/Gram_Newton-Schulz_imgs/fig05_bf16_diagnostics_zoomed.gif)
+
 Figure 5: Evolution of eigenvalues of $\mathbf R_t$, $\mathbf Q_t$, and $\mathbf X_t$ in BFloat16, with the y-axis centered around $0$.
 
 Now we see that from the very beginning, $\mathbf R_0$ has tiny negative eigenvalues introduced in the first computation $\mathbf X_0 \mathbf X_0^\top$. Later computations can introduce additional negative eigenvalues to $\mathbf R_t$ too. These eigenvalues represent nothing about the original problem, they are just an artifact of floating point arithmetic. Therefore, we call them “spurious eigenvalues”.
 
 These spurious negative eigenvalues start small, but the plot shows that their magnitude grows quickly. Let’s understand mathematically why this happens. Recall the update rule: \(r_t = r_{t-1} z_t^2 = r_{t-1} h_t(r_{t-1})^2\) If we now substitute $h_t(x) = \tfrac{15}8 - \tfrac{10}8 x + \tfrac38 x^2$ and plot this update rule, we can see the problem:
 
+![Figure 6:](../../imgs/Gram_Newton-Schulz_imgs/fig06_r_update_map.svg)
+
 Figure 6: Negative values of $r_t$ diverge towards negative infinity.
 
 As the plot shows, $r_t < \left(\tfrac{15}{8}\right)^2 r_{t-1}$. Thus, if $r_0 < 0$, the magnitude of the spurious eigenvalues grows exponentially! This sets off a chain reaction. As $r_t \to -\infty$, we get $z_t \to \infty$. This causes $q_t \to \infty$ and therefore also $x_t \to \infty$. This problem cannot be fixed by choosing different polynomials. Conceptually, in the main loop, we are attempting to compute the inverse square root of a negative number. It cannot help but diverge.
 
 To show that the spurious negative eigenvalues of $\mathbf R_0$ are enough to cause this catastrophic failure, let’s rerun the method with every operation in `float64` precision, except that we will convert $\mathbf R_0$ from `float64` to `bfloat16` and then back to `float64` to induce a little floating point error. As you can see, even this causes a blowup.
+
+![Figure 7:](../../imgs/Gram_Newton-Schulz_imgs/fig07_posthoc_f16_diagnostics.gif)
 
 Figure 7: Evolution of eigenvalues of $\mathbf R_t$, $\mathbf Q_t$, and $\mathbf X_t$ when all operations use Float64 except $\mathbf R_0 = \mathbf X \mathbf X^\top$.
 
@@ -252,6 +266,8 @@ Spurious negative eigenvalues are not the only source of instability. If we take
 
 In exact arithmetic, the eigenvectors of all intermediate matrices match $\mathbf U$, the left singular vectors of $\mathbf X_0$, but in finite precision they do not. This effect can be measured by observing how far $\mathbf U^\top \mathbf R_t \mathbf U$, $\mathbf U^\top \mathbf Q_t \mathbf U$, and $\mathbf U^\top \mathbf X_t \mathbf V$ are from being diagonal matrices. The plot below shows that after several iterations, the eigenvectors of $\mathbf Q_t$ and $\mathbf X_t$ have drifted significantly. At the same time, we see the eigen values of $\mathbf Q_t$ (and by extension, those of $\mathbf X_t$) diverge from where they should be in exact arithmetic. The growing eigenvalues of $\mathbf Q_t$ seem to spill into one another. The strength of this effect is less consistent than that of negative eigenvalues, but it is still harmful.
 
+![Figure 8:](../../imgs/Gram_Newton-Schulz_imgs/fig08_eigenvector_drift.svg)
+
 Figure 8: As the eigenvectors drift (left) the spectral norms of $\mathbf R_t$, $\mathbf Q_t$, and $\mathbf X_t$ diverge.
 
 ## Stabilizing Gram Newton-Schulz by Restarting
@@ -260,9 +276,13 @@ If we run Gram Newton-Schulz for more than a few iterations, the spurious negati
 
 Below we plot the results of this method on the same test matrix used above. As before, we compute $\mathbf X_t$ for all $t$ for diagnostic purposes, though the algorithm computes only $\mathbf X_5, \mathbf X_{10}, \ldots, \mathbf X_{30}$. Looking closely, you can see that $\mathbf R_t$ develops some negative eigenvalues, but unlike before, the growth of these eigenvalues is controlled. Each time we restart, we re-initialize $\mathbf R_t = \mathbf X_t \mathbf X_t^\top$, eliminating any negative eigenvalues of large magnitude. As you can see, at iteration $5, 10, 20, 25$, and $30$, $\mathbf Q_t$ resets to the identity. Therefore, the eigenvalues of $\mathbf Q_t$ never grow beyond $\approx 12$, despite the negative eigenvalues in $\mathbf R_t$. Since the eigenvalues of $\mathbf Q_t$ remain controlled, those of $\mathbf X_t = \mathbf Q_t \mathbf X_{t-5}$ stay strictly smaller than $1$.
 
+![Figure 9:](../../imgs/Gram_Newton-Schulz_imgs/fig09_restart5_diagnostics.gif)
+
 Figure 9: Restarting prevents the divergence of $\mathbf R_t$.
 
 Restarting also helps control eigenvector drift. We repeat the experiment from above on the same matrix (with all singular values $> 0.017$), but now with a restart after step 5. We observe that the diagonalization error remains $\leq 0.05$ for all matrices, and the maximum eigenvalues now align closely with their values in exact arithmetic. Note that we always measure eigenvector drift relative to the original input $\mathbf X_0$, not the restarted $\mathbf X_5$.
+
+![Figure 10:](../../imgs/Gram_Newton-Schulz_imgs/fig10_restart_after_step5.svg)
 
 Figure 10: Restarting prevents eigenvector drift.
 
@@ -284,15 +304,21 @@ For the application to Muon, let’s now switch over to using five iterations of
 
 In the example above, we observe that the most negative spurious eigenvalue of $\mathbf R_0$ is about $-4 \cdot 10^{-4}$. Using the scalar analogue Gram Newton-Schulz, let’s simulate how the eigenvalues of $\mathbf Q_t$ evolve in full precision when $\mathbf R_0$ has eigenvalues in the range $[-4\cdot 10^{-4}, 1]$. With no restart, they blow up:
 
+![Figure 11:](../../imgs/Gram_Newton-Schulz_imgs/fig11_polar_no_restart.svg)
+
 Figure 11: Min/max eigenvalue of $\mathbf R_t$ and $\mathbf Q_t$ without restarts. $\mathbf R_0$ starts with a negative eigenvalue as low as $-4 \times 10^{-4}$.
 
 Now let’s repeat the experiment with a restarted version of the algorithm. To obtain a good balance of stability and speed, let’s limit ourselves to a single restart. When should this restart take place? We’ll try all possibilities. As above, we begin with eigenvalues in the range $[-4 \cdot 10^{-4}, 1]$. Every time we restart and form $\mathbf R = \mathbf X\mathbf X^\top$, we subtract $4 \times 10^{-4}\mathbf I$ to simulate a potentially dangerous shift in the eigenvalues due to floating point error. As you can see, restarting after the second iteration ensures that the eigenvalues of $\mathbf R_t$ stay well above $-0.4$ and that the condition number of $\mathbf Q_t$ stay below $\approx 100$ for all iterations, much better than the other options.
+
+![Figure 12:](../../imgs/Gram_Newton-Schulz_imgs/fig12_polar_one_restart.svg)
 
 Figure 12: Minimum eigenvalue of $\mathbf R_t$ and condition number of $\mathbf Q_t$ if restart is placed after iteration $1$, $2$, $3$, or $4$. $\mathbf R_0$ starts with a negative eigenvalue as low as $-4 \times 10^{-4}$. Restarting after iteration $2$ provides the best bound on $\mathbf Q_t$.
 
 Note that restarting works precisely because we reset the minimum negative eigenvalue of $\mathbf R_t$, which in turn tightens the bound on $\mathbf Q_t$’s eigenvalues. In our repo, we provide a utility that performs this analysis. For any given Newton-Schulz coefficients and any number of restarts, it identifies the best iterations at which to restart.
 
 Now let’s run the full method with a restart after the second iteration on our test matrix. Now it converges! All singular values of $\mathbf X_t$ approach 1.
+
+![Figure 13:](../../imgs/Gram_Newton-Schulz_imgs/fig13_restart_after_2.gif)
 
 Figure 13: Restarting after $2$ iterations creates a stable polar decomposition of our test matrix with Polar Express coefficients.
 
@@ -301,6 +327,8 @@ Figure 13: Restarting after $2$ iterations creates a stable polar decomposition 
 While restarting greatly improves stability, it is not absolutely foolproof. The usual numerical snags for Newton-Schulz still apply.
 
 For example, most choices of Newton-Schulz polynomials are designed to converge only when $\lVert\mathbf X_0\rVert \leq 1$; any singular values larger than $1$ may diverge rapidly.
+
+![Figure 14:](../../imgs/Gram_Newton-Schulz_imgs/fig14_sigma_above_one.png)
 
 Figure 14: Theoretical behavior of both standard and Gram Newton-Schulz on $\sigma_{X_0}$ slightly above $1$ using Polar Express coefficients.
 
@@ -395,6 +423,8 @@ In this sense, adding restarts can be viewed as trading wall clock time for grea
 
 To take advantage of the greater share of symmetric matrix multiplications enabled by Gram Newton-Schulz, we implement kernels for the operations $\mathbf A \mathbf B$ and $\alpha \mathbf A \mathbf B + \beta \mathbf C$ that assume $\mathbf A \mathbf B$ and $\mathbf C$ are symmetric. Symmetric kernels also accelerate standard Newton-Schulz; 9 this idea has been around for a while 20 for the construction of the Gram $\mathbf{XX^\top}$, but to our knowledge, hasn’t been explored for fused symmetric matrix multiplication with addition. We target the Hopper and Blackwell GPU architectures and open source our implementation in the Quack library of CuTeDSL kernels developed by our lab.
 
+![Figure 15:](../../imgs/Gram_Newton-Schulz_imgs/fig15_symm_gemm_bench.png)
+
 Figure 15: SOTA Symmetric GEMM Kernels benchmarked on Hopper and Blackwell against cuBLAS.
 
 ## Layout Engineering and Work Scheduling
@@ -423,6 +453,8 @@ Instead of using the standard tile scheduler which evenly divides the tiles of b
 ### Epilogue: Writing to the Transposed Tile
 
 In the GEMM epilogue, when the computed values of the lower triangle are written to their assigned tile in general memory (HBM), they are also written to their transposed tile location in the upper triangle.
+
+![Figure 16:](../../imgs/Gram_Newton-Schulz_imgs/fig16_symm_gemm_diagram.png)
 
 Figure 16: Symmetric GEMM only computes $256 \times 256$ work tiles on the diagonal and in the lower triangle, copying and transposing each lower tile to its transposed location in the upper triangle.
 
@@ -491,7 +523,11 @@ Still, we believe that there are other settings like GLM-5 where this strategy w
 
 We see loss preserved as follows, when both using the Polar Express coefficients and the coefficients derived by You Jiacheng: 19 
 
+![Figure 17:](../../imgs/Gram_Newton-Schulz_imgs/fig17_val_ppl_hopper.png)
+
 Figure 17: Validation perplexity is always preserved within 0.01. We train with Muon using the Chinchilla scaling law on Hopper.
+
+![Figure 18:](../../imgs/Gram_Newton-Schulz_imgs/fig18_val_ppl_blackwell.png)
 
 Figure 18: Validation perplexity is preserved within 0.01. We train with Muon using the Chinchilla scaling law on Blackwell.
 
@@ -499,11 +535,17 @@ Figure 18: Validation perplexity is preserved within 0.01. We train with Muon us
 
 Newton-Schulz Performance We observe that our method speeds up the runtime of the Newton-Schulz step in each iteration by up to $2\times$, especially as weights become more rectangular. The tables below report these speed-ups for each model, benchmarked on both H100 and B300. In these experiments, we use standard Newton-Schulz as the fallback when $m = n$:
 
+![Figure 19:](../../imgs/Gram_Newton-Schulz_imgs/fig19_ns_time_hopper.png)
+
 Figure 19: Hopper architecture Newton-Schulz time per model weight. Very rectangular weights like Up/Gate and Down in Gemma-1B will especially benefit from Gram Newton-Schulz, while square weights like Llama-430M’s attention weights will just benefit from the kernels. The speedup on MoE-1B for Up/Gate and Down doesn’t even take advantage of the symmetric kernel, since the small intermediate size of $256$ is exactly the tile size. The speedup is fully algorithmic.
+
+![Figure 20:](../../imgs/Gram_Newton-Schulz_imgs/fig20_ns_time_blackwell.png)
 
 Figure 20: Blackwell architecture Newton-Schulz time per model weight. The speedup on MoE-1B for Up/Gate and Down is fully algorithmic, like in Figure 17.
 
 End-to-End Optimizer Performance The following figure shows the end-to-end wall clock time of the optimizer step for each method. For Muon, these timings include the AdamW updates for weights not assigned to Muon (such as the embedding layer and the vector-valued weights), PyTorch operations for splitting and reconcatenating weights, and learning rate scaling.
+
+![Figure 21:](../../imgs/Gram_Newton-Schulz_imgs/fig21_e2e_optimizer_hopper.png)
 
 Figure 21: Hopper architecture end-to-end optimizer step during training, including matrix splitting and recombination for QKV and MLP, LR scaling, master weight updates, and the scalar optimizer (AdamW) step for non-2D weights.
 
@@ -520,7 +562,11 @@ In the Appendix, we approximate the exposed Newton-Schulz wall clock time of a g
 - 216 expert up/gate/down weights of shape $2048 \times 7168$
 - 1 dense up/gate/down weight of shape $7168\times18432$
 
+![Figure 22:](../../imgs/Gram_Newton-Schulz_imgs/fig22_kimi_hopper.png)
+
 Figure 22: On Hopper, Gram Newton-Schulz is $2\times$ faster than standard Newton-Schulz in Kimi K2’s pipeline parallelism configuration.
+
+![Figure 23:](../../imgs/Gram_Newton-Schulz_imgs/fig23_kimi_blackwell.png)
 
 Figure 23: On Blackwell, Gram Newton-Schulz is $2\times$ faster than standard Newton-Schulz in Kimi K2’s pipeline parallelism configuration.
 
