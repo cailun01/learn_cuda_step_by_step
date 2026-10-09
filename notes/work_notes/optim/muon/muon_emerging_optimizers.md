@@ -3,7 +3,7 @@
 > 类：`Emerging-Optimizers/emerging_optimizers/orthogonalized_optimizers/muon.py`
 > 更新循环：同目录 `orthogonalized_optimizer.py` 的 `OrthogonalizedOptimizer.step`
 > Newton–Schulz：同目录 `muon_utils.py`；SYRK 内核在 `emerging_optimizers/triton_kernels/`
-> 同目录：Keller 的算法见 [`muon_blog.md`](./muon_blog.md)；PyTorch 官方实现见 [`muon_pytorch.md`](./muon_pytorch.md)
+> 同目录：Keller 的算法见 [`muon_blog.md`](./muon_blog.md)；PyTorch 官方实现见 [`muon_pytorch.md`](./muon_pytorch.md)；数据并行切分见 [`layer_wise_optimizer.md`](./layer_wise_optimizer.md)
 > 大规模训练这篇博客的本地摘录：[`Advancing Emerging Optimizers for Accelerated LLM Training with NVIDIA Megatron`](../../../../markdowns/blog/Advancing_Emerging_Optimizers_for_Accelerated_LLM_Training_with_NVIDIA_Megatron.md)
 
 `Muon` 这个类很薄。它规定系数、步数和形状缩放，真正的一步更新在基类里：先做权重衰减，再做 EMA 动量，然后调用 `newton_schulz`，最后把缩放后的正交矩阵减回参数。张量并行的正交化在 `newton_schulz_tp`，不在 `Muon.step` 里。按层切数据并行是 Megatron Core 的事，这个库的 `Muon` 不包含它。
