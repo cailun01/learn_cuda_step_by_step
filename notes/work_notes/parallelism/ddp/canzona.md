@@ -158,6 +158,42 @@ Megatron 在张量并行上做 Newton-Schulz 的默认模式，和 Canzona 给�
 
 类说明如果单独拿来读，会把 2241 的路径当成现状。以 `_compute_per_buffer_param_layout`、`dist_utils.py` 里重新打开 `use_distributed_optimizer`，以及 `step_with_ready_grads` 为准。
 
-## 要不要读 Canzona 仓库
+## [Megatron-Canzona](https://github.com/liangyuwang/Megatron-Canzona) 做了什么
 
-不必为了复核那三条通信指控去读。README 已经说明它在默认 Megatron 之外多了这些开关：`--use-dp-balanced-opt`（\(\alpha\) 和代价可选 `numel`）、不等长或填充两种集合通信、TP 微组调度（`no` / `single` / `slot` / `global`）、把 QKV 和 FC1 再切开，以及优化器计算的 CUDA Graph。若要比装箱和微组调度的具体做法，再看 `scripts/canzona` 和对应的优化器代码。
+下面按提交 `a892689c51f5e6cfce29340e7fc3f5fcaed5672a`（说明是 `add canzona to main`，父提交 `dcf7d369`）里的实现来写。命令行用 `--optimizer muon` 或 `--optimizer soap` 启用。二维权重由矩阵优化器更新。参数名里含 `word_embeddings`、`output_layer`、`router`、`gate_weight` 的参数由 Adam 更新。这次提交不支持 FSDP，不支持把优化器状态放到 CPU，也不支持 expert tensor parallel。论文实验评估了 Shampoo。这次提交里的优化器类是 Muon 和 SOAP。
+
+### 数据并行：在 bucket 内平移边界
+
+打开 `--use-dp-balanced-opt` 时，需要已经打开 `--use-distributed-optimizer`。`greedy_lpt_with_ranges` 按 bucket 的总长度从大到小，依次处理每个 bucket。\(\alpha=1\) 时，算法看各 rank 距离全局平均长度还差多少，再按这个差额把当前 bucket 分出去。\(\alpha=0\) 时，算法把当前 bucket 尽量等分给各 rank。默认 \(\alpha=1.0\)，和附录 C.5 的取值一致。算出的切点再对齐到参数边界。切点落在参数与参数之间，buffer 里参数的先后顺序保持不变。
+
+切分时累计的是这段 buffer 里的元素个数，也就是论文正文里的 \(\mathcal{W}(p)=\mathrm{numel}(p)\)。`--dp-balanced-opt-cost flops` 选出的 FLOPs 用来比较新旧两套切分的均衡程度，并写入可视化日志。切点仍按元素个数计算。比较用的比值是最大负载除以平均负载。新切分的这个比值大于或等于原来的 ZeRO 切分时，代码仍用原来的切片。代码里还有名为 `memory` 的代价函数，命令行选不了它。对 Muon，这个函数的返回值就是 `numel`。
+
+参数归入这段区间之后，拥有它的 rank 在本地完成更新。梯度的 Reduce-Scatter 和参数的 All-Gather 仍由 `--overlap-grad-reduce` 和 `--overlap-param-gather` 决定是否与计算重叠。各 rank 分到的区间长度可以不同。一个 bucket 里各 shard 长度相同，就调用 `all_gather_into_tensor` 和 `reduce_scatter_tensor`。长度不同时，由 `UNEVEN_BUCKET_COLLECTIVE_STRATEGY` 选择做法。默认值 `uneven` 把这些不等长 shard 合并成一次变长集合通信。`padded` 先把较短的 shard 填到同一长度，再调用上面两个等长集合通信。环境变量 `MATRIX_BASED_OPTIM_DENSE_BUCKET_SIZE` 和 `MATRIX_BASED_OPTIM_EXPERT_BUCKET_SIZE` 用来选择 bucket 大小，使一个 bucket 里更容易出现长度相同的 shard。这两个环境变量是这次提交里的实现。论文正文写的是变长 Reduce-Scatter。
+
+### 张量并行：微组、Host Rank、融合 All-to-All
+
+使用矩阵优化器时，张量并行默认按异步方式执行。`--use-tp-sync-opt` 关掉这条路径，改用 `SyncGroupExecutor`。这时每个 TP rank 都参与同一次梯度重建。异步路径在 `AsyncGroupExecutor.execute` 里对每个微组按顺序做四步：把梯度收到 Host Rank；Host Rank 计算更新；把更新后的分片散回各 rank；各 rank 把分片加到本地参数上。一个微组做完，才开始下一个微组。同一微组里，每个 rank 只计算被指定到自己这个 Host Rank 上的矩阵。这些矩阵的优化器状态就建在这个 Host Rank 上。
+
+融合默认打开。一个微组里要发给同一个 Host Rank 的梯度先拼成一块，再做一次 `all_to_all_single`。`--no-async-tp-fuse-comm` 关掉融合，改成按参数调用 `gather` 和 `scatter`。这个开关的帮助文本写成了 Enable。参数动作是 `store_false`，加上这个开关会关掉融合。
+
+四种微组算法都写在 `get_micro_param_groups` 里。`no` 按参数顺序，每 TP 张参数分成一组。`single` 先按代价从大到小排序，再按同样的方式分组。`slot` 用堆把参数填进当前组，直到某个 slot 的代价达到上限。`global` 也按代价从大到小把矩阵加入候选集合。平均负载或某个 slot 的负载一旦超过上限，就把最后一张矩阵退回，并先结束这一组。这和论文里的微组调度加回滚是同一类做法。命令行能选中其中两种。`--use-tp-balanced-opt` 选中 `global`，否则选中 `no`。`single` 要设置 `DEBUG_TP_BALANCED_OPT=1` 才会被选中，并且会覆盖已经由 `--use-tp-balanced-opt` 选中的 `global`。没有命令行参数可以选中 `slot`。
+
+`--tp-balanced-opt-fuse-space` 的默认值是 400。代码把这个数乘上 \(1024^2\)，再和所选代价比较。代价是 `numel` 时，比较的上限是元素个数。论文附录 C.6 里，\(C_{\max}\) 增大到 512MB 附近后曲线趋于平稳。那里记录的是消融现象。这里的默认值是 400。`--tp-balanced-opt-cost` 的默认值是 `numel`，也可以选 `flops`。Muon 的 FLOPs 按每个 Newton-Schulz 步两次矩阵乘法来估计，每次是 \(2\cdot\max(m,n)\cdot\min(m,n)^2\)，再乘以步数。默认步数是 5。
+
+### 论文正文没有展开、这次提交单独实现的部分
+
+QKV、FC1，以及线性注意力的 `in_proj`，都可以再切开。QKV 和线性注意力还可以按 head 切。`GradAndStateSplitter` 在优化器步之前把梯度拆成子矩阵，步后再拼回去。每个碎片有自己的优化器状态。仓库 README 的后续计划写明：数据并行的负载均衡仍按切开之前的整张参数分配，这些碎片不会被单独派给不同的 DP rank。
+
+`USE_CUDA_GRAPH_OPTIM=1` 为 Muon 和 SOAP 的计算捕获 CUDA Graph。程序先运行 3 步作为热身，然后捕获，再在后面的步里回放。这减少的是内核启动开销。更新公式保持不变。
+
+# 和 Megatron-LM LayerWiseDistributedOptimizer 的差别
+
+下面对照两边的默认路径。Megatron-LM 一侧对应这份笔记里记录的提交 `8a9923b`，实现写在 [`layer_wise_optimizer.md`](./layer_wise_optimizer.md)。Canzona 一侧对应该节开头的 `a892689`。两边都保持每张矩阵在数据并行上完整。优化器步只在拥有这张矩阵的卡上执行。梯度都可以用桶级 Reduce-Scatter 同步。参数收集都可以和前向重叠。两边的差别在于切分规则、shard 是否补成同样长度，以及张量并行上由哪个 rank 做 Newton-Schulz。
+
+**谁负责更新。** Megatron 的 `LayerWiseDistributedOptimizer` 负责把矩阵分到各卡，并完成本卡与其他卡之间的通信。Newton-Schulz 和 SOAP 的更新在 Emerging-Optimizers 里计算。嵌入、bias 和 LayerNorm 交给优化器链上的另一个 `DistributedOptimizer`。它和 Muon 矩阵共用同一套 buffer。Canzona 的 `DistMatrixBasedOptimizer` 在类内部实现了 Muon 和 SOAP。二维权重由矩阵优化器更新。参数名里含 `word_embeddings`、`output_layer`、`router`、`gate_weight` 的参数由 Adam 更新。论文里的 Shampoo 在这次提交里没有对应的类。
+
+**数据并行怎样分矩阵。** Megatron 默认打开 `use_layer_wise_param_layout`。它按反向顺序把参数收成连续的一段，再按 Newton-Schulz 代价 \(m \cdot n \cdot \min(m,n)\) 分到各卡。已经分出去的计算量会累计到下一个 bucket。每个 shard 的元素个数大约不超过这段参数平均元素个数的 1.3 倍。各 shard 再被补到同样长度，然后调用等长的 `reduce_scatter_tensor` 和 `all_gather_into_tensor`。Canzona 需要另外打开 `--use-dp-balanced-opt`。它在每个已经存在的 bucket 里，用 \(\alpha\)-平衡贪心 LPT 平移边界，默认 \(\alpha=1.0\)。切分时累计的是元素个数。各 rank 分到的区间长度可以不同。一个 bucket 里各 shard 长度相同，就调用原生的等长集合通信。长度不同时，默认调用变长集合通信，也可以先把 shard 填到同样长度。FLOPs 用来决定是否接受这套新切分。
+
+**张量并行上谁做正交化。** Megatron 的 `--muon-tp-mode` 默认是 `duplicated`。每个 TP rank 都对整张矩阵做 Newton-Schulz。`layer_sharded` 为每张矩阵指定一个 home rank，用 All-to-All 把分片送到这个 rank，并且要求同时加上 `--muon-no-split-qkv`。Canzona 在 `--optimizer muon` 或 `--optimizer soap` 下，默认按异步方式做张量并行。每张矩阵有一个 Host Rank，优化器状态放在这个 rank 上。微组内用一次融合的 All-to-All 收集梯度，再把更新散回。`--use-tp-sync-opt` 改成同步执行。按代价均衡微组时，需要再打开 `--use-tp-balanced-opt`，这时使用的算法是 `global`。不开这个开关时，微组算法是 `no`。每张矩阵仍然只有一个 Host Rank，分组时不按代价重排。
+
+**这次提交里单独做成开关的功能。** QKV、FC1 和线性注意力的 `in_proj` 可以再切开，每个碎片有自己的优化器状态。数据并行的负载均衡仍按切开之前的整张参数分配。`USE_CUDA_GRAPH_OPTIM=1` 为优化器计算捕获 CUDA Graph。Megatron 的 `layer_sharded` 还可以把形状相同的矩阵放在一起做 Newton-Schulz，可以使用 Triton SYRK，也可以让一组的正交化与另一组的 All-to-All 重叠。这三项在 Canzona 的这个提交里没有对应实现。
