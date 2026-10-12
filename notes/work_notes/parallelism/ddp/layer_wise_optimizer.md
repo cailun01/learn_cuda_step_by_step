@@ -5,7 +5,7 @@
 > Megatron Core：`megatron/core/optimizer/layer_wise_optimizer.py` 的 `LayerWiseDistributedOptimizer`
 > 从 Muon 读过来：[`layer_wise_optimizer.md`](../../optim/muon/layer_wise_optimizer.md)
 
-前五节写场景：做数据并行时，优化器状态怎样分到各张卡上。第 6 节按当前 Megatron Core 的 `layer_wise_optimizer.py` 写实现。Muon 的更新公式、Newton-Schulz 迭代和 Emerging-Optimizers 库，写在 Muon 目录的笔记里。张量并行还会把同一张矩阵切到多张卡上，博客把那一部分放在后面的 “Distributed Newton-Schulz” 一节，这里不展开。
+前五节写场景：做数据并行时，优化器状态怎样分到各张卡上。第 6 节按当前 Megatron Core 的 `layer_wise_optimizer.py` 写实现。Muon 的更新公式、Newton-Schulz 迭代和 Emerging-Optimizers 库，写在 Muon 目录的笔记里。张量并行还会把同一张矩阵切到多张卡上，博客把那一部分放在后面的 “Distributed Newton-Schulz” 一节，这里不展开。和 Megatron-Canzona 的差别写在 [`canzona.md`](./canzona.md) 末尾。
 
 ## 1. 场景
 
