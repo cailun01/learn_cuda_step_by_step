@@ -202,9 +202,11 @@ auto make_desc = [](int addr) -> uint64_t {
 
 *Visualization of MMA tiles in shared memory when 64-byte swizzling is used. 实际的 `BLOCK_M` 和 `MMA_M` 应为 128，图中缩成 32，以便画在一页里。*
 
-每个 MMA tile 的物理布局比较复杂。descriptor 只能填一个 shared memory 地址。作者的办法是：只看第一行的起点，假定硬件会按 swizzle 约定找到其余元素。图上的 “1st address” / “2nd address” 就是这样来的，后来验证这样是对的。
+一次 `tcgen05.mma` 要读很多行，descriptor 却只能填一个 shared memory 地址。128B swizzle 把第 1 行及以后的 16 字节单元换了位置，按每一行的物理地址去填会很难算。
 
-循环改成两层：外层在 `[BLOCK_M, BLOCK_K]` 上每次推进一块 `[BLOCK_M, 128B]`，内层在这 128 字节里每次取 32 字节做一次 MMA。
+作者只填**第 0 行**上这块 tile 的起点。第 0 行 `m%8=0`，XOR 0，格子还按列号顺序排着。下一小块在 K 上前进 32 字节，第 0 行的起点就加 32。图上的 “1st address” 是第一块的第 0 行起点，“2nd address” 是下一块的第 0 行起点。bit 61–63 已经写成 128B swizzle，其余行由硬件按同一套约定去读。作者对过结果，这样填是对的。
+
+循环因此变成两层：一条 MMA 只消耗 K 方向 32 字节，swizzle 的连续块是 128 字节，`BLOCK_K` 里又有好几块。外层每次推进一块 `[BLOCK_M, 128B]`，内层在这 128 字节里每次加 32 字节。加的是第 0 行上的普通偏移，代码里仍然没有手写 XOR。
 
 ```cpp
 tcgen05_mma_f16(taddr, make_desc(A_smem), make_desc(B_smem), i_desc, iter_k);
