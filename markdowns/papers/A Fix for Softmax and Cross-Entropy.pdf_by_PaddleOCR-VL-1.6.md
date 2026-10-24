@@ -26,7 +26,7 @@ Standard implementations of softmax, log-softmax, and cross-entropy have two num
 
 Naively computing softmax or cross-entropy on logits  $ \mathbf{z} \in \mathbb{R}^K $ as  $ e^{z_k} / \sum_j e^{z_j} $ overflows if any logit exceeds the floating-point exponent limit ( $ \approx 88 $ in fp32), which is why standard implementations in all deep learning frameworks (JAX, PyTorch, TensorFlow, etc.) shift the input logits by subtracting their maximum value  $ z_{\max} = \max_j z_j $ (Higham, 2002):
 
- $$ \tilde{z}_{k}=z_{k}-z_{\max},\quad\operatorname{l o g s o f t m a x}(\mathbf{z})_{k}=\tilde{z}_{k}-\operatorname{l o g}\sum_{i}e^{\tilde{z}_{j}},\quad q_{k}=\operatorname{s o f t m a x}(\mathbf{z})_{k}=\frac{e^{z_{k}}}{\sum_{j}e^{\tilde{z}_{j}}}. $$ 
+ $$ \tilde{z}_{k}=z_{k}-z_{\max},\quad\operatorname{l o g s o f t m a x}(\mathbf{z})_{k}=\tilde{z}_{k}-\operatorname{l o g}\sum_{j}e^{\tilde{z}_{j}},\quad q_{k}=\operatorname{s o f t m a x}(\mathbf{z})_{k}=\frac{e^{\tilde{z}_{k}}}{\sum_{j}e^{\tilde{z}_{j}}}. $$ 
 
 For a target distribution  $ \mathbf{p} \in \Delta^{K-1} $, cross-entropy is then computed as  $ \mathcal{L}(\mathbf{z}, \mathbf{p}) = -\sum_{k} p_{k} \log \text{softmax}(\mathbf{z})_{k} $, whose exact gradient is  $ \mathbf{g} = \nabla_{\mathbf{z}} \mathcal{L}(\mathbf{z}, \mathbf{p}) = \mathbf{q} - \mathbf{p} $. Though subtracting  $ z_{\max} $ prevents overflow, two numerical bugs remain.
 
@@ -48,7 +48,7 @@ The first bug, Softmax Collapse (Figure 1a), occurs when a model correctly predi
 
  $$ m=z_{t}-\log\sum_{j\neq t}e^{z_{j}}\;. $$ 
 
-In Equation 1, subtracting  $ z_{\max} = z_t $ sets the shifted target logit to  $ \tilde{z}_t = 0 $ (so  $ e^{\tilde{z}_t} = 1 $ in the denominator), while the  $ K - 1 $ non-target exponentials sum to a small positive number  $ e^{-m} = \sum_{j \neq t} e^{z_j - z_t} \ll 1 $. Floating-point numbers have much finer precision near 0 than near 1: in fp32, values near 0 can be as small as  $ \sim10^{-38} $, whereas values added to 1.0 are lost to rounding below  $ \sim10^{-7} $. Because standard implementations form the denominator  $ 1 + e^{-m} $ by adding  $ e^{-m} $ to 1.0, the  $ e^{-m} $ term is lost to rounding once the margin  $ m $ exceeds a threshold  $ c_d $ that we call the precision cliff ( $ c_{16} \approx 5.5 $ in bf16,  $ c_{32} \approx 16.6 $ in fp32, and  $ c_{64} \approx 36.7 $ in fp64 $. When  $ m > c_d $, the denominator  $ 1 + e^{-m} $ evaluates to exactly 1.0, which causes  $ q_t = 1/(1 + e^{-m}) $ to evaluate to 1.0 and zeroes out both the loss and the target gradient  $ \tilde{g}_t = q_t - 1 = 0.0 $. However, the non-target gradients  $ \tilde{g}_j = q_j = e^{z_j - z_t}/(1 + e^{-m}) $ ( $ j \neq t $) are evaluated near 0 without adding 1.0 to their numerators, so they remain positive all the way down to exponent underflow ( $ m \approx 88 $). Because the target gradient rounds to 0.0 while the non-target gradients do not, the gradients no longer sum to zero ( $ \sum_k \tilde{g}_k > 0 $). When training with adaptive optimizers such as Adam and AdamW (Kingma & Ba, 2015; Loshchilov & Hutter, 2019), which normalize each gradient by a moving average of its magnitude, this asymmetry causes the recurring “Slingshot” loss spikes observed by Thilak et al. (2022) and the grokking failures studied by Prieto et al. (2025). While prior works used surrogate losses (Prieto et al., 2025), gradient projection (Liu et al., 2026), or fp64 casting (Nanda et al., 2023; Varma et al., 2023) to mitigate these issues, we instead fix log-softmax, softmax, and cross-entropy directly (Section 2).
+In Equation 1, subtracting  $ z_{\max} = z_t $ sets the shifted target logit to  $ \tilde{z}_t = 0 $ (so  $ e^{\tilde{z}_t} = 1 $ in the denominator), while the  $ K - 1 $ non-target exponentials sum to a small positive number  $ e^{-m} = \sum_{j \neq t} e^{z_j - z_t} \ll 1 $. Floating-point numbers have much finer precision near 0 than near 1: in fp32, values near 0 can be as small as  $ \sim10^{-38} $, whereas values added to 1.0 are lost to rounding below  $ \sim10^{-7} $. Because standard implementations form the denominator  $ 1 + e^{-m} $ by adding  $ e^{-m} $ to 1.0, the  $ e^{-m} $ term is lost to rounding once the margin  $ m $ exceeds a threshold  $ c_d $ that we call the precision cliff ( $ c_{16} \approx 5.5 $ in bf16,  $ c_{32} \approx 16.6 $ in fp32, and  $ c_{64} \approx 36.7 $ in fp64 ). When $ m > c_d $, the denominator  $ 1 + e^{-m} $ evaluates to exactly 1.0, which causes  $ q_t = 1/(1 + e^{-m}) $ to evaluate to 1.0 and zeroes out both the loss and the target gradient  $ \tilde{g}_t = q_t - 1 = 0.0 $. However, the non-target gradients  $ \tilde{g}_j = q_j = e^{z_j - z_t}/(1 + e^{-m}) $ ( $ j \neq t $) are evaluated near 0 without adding 1.0 to their numerators, so they remain positive all the way down to exponent underflow ( $ m \approx 88 $). Because the target gradient rounds to 0.0 while the non-target gradients do not, the gradients no longer sum to zero ( $ \sum_k \tilde{g}_k > 0 $). When training with adaptive optimizers such as Adam and AdamW (Kingma & Ba, 2015; Loshchilov & Hutter, 2019), which normalize each gradient by a moving average of its magnitude, this asymmetry causes the recurring “Slingshot” loss spikes observed by Thilak et al. (2022) and the grokking failures studied by Prieto et al. (2025). While prior works used surrogate losses (Prieto et al., 2025), gradient projection (Liu et al., 2026), or fp64 casting (Nanda et al., 2023; Varma et al., 2023) to mitigate these issues, we instead fix log-softmax, softmax, and cross-entropy directly (Section 2).
 
 The second bug, Softmax Cancellation (Figure 1b), occurs in knowledge distillation (Hinton et al., 2015) and KL regularization, where the target  $ \mathbf{p} = \text{softmax}(\mathbf{z}_T) $ comes from teacher logits  $ \mathbf{z}_T $. Standard implementations compute  $ \mathbf{q} = \text{softmax}(\mathbf{z}_S) $ and  $ \mathbf{p} = \text{softmax}(\mathbf{z}_T) $ separately and subtract them to get  $ \tilde{\mathbf{g}} = \mathbf{q} - \mathbf{p} $. This means that if  $ \mathbf{z}_S $ is close to  $ \mathbf{z}_T $, subtracting these nearly equal probabilities loses precision, and slight differences between the forward-pass softmax and backward-pass log-softmax formulas leave a non-zero gradient even when  $ \mathbf{z}_S = \mathbf{z}_T $. We fix this by computing  $ \mathbf{q} - \mathbf{p} $ directly from  $ \mathbf{z}_S - \mathbf{z}_T $ in log space (Section 3).
 
@@ -68,9 +68,9 @@ The same bug affects standalone softmax( $ z $): once  $ m > c_d $, softmax's ba
 
 This bug can be fixed by never adding 1 to  $ e^{-m} $ directly. In  $ \text{logsoftmax}(\mathbf{z}) $ and  $ \text{softmax}(\mathbf{z}) $, only the largest logit  $ i_{\max} = \arg\max_i z_i $ is shifted to 0 (where  $ e^0 = 1 $ in the denominator). Instead of including  $ e^0 = 1 $ in the sum of exponentials, we set  $ \tilde{z}_{i_{\max}} = 0 $, compute the margin  $ m $ by excluding  $ i_{\max} $ from the log-sum-exp, and combine them with a numerically stable softplus( $ x) = \log(1 + e^x) $) (with  $ \text{softmax}(\mathbf{z})_k = \exp(\text{logsoftmax}(\mathbf{z})_k) $):
 
- $$ \tilde{z}_{k}=\mathbf{1}[k\neq i_{\mathrm{m a x}}](z_{k}-z_{i_{\mathrm{m a x}}}),\quad m=-\underset{i\neq i_{\mathrm{m a x}}}{\mathrm{L S E}}\tilde{z}_{j},\quad\mathrm{l o g s o f t m a x}(\mathbf{z})_{k}=\tilde{z}_{k}-\mathrm{s o f t p l u s}(-m) $$ 
+ $$ \tilde{z}_{k}=\mathbf{1}[k\neq i_{\mathrm{m a x}}](z_{k}-z_{i_{\mathrm{m a x}}}),\quad m=-\underset{j\neq i_{\mathrm{m a x}}}{\mathrm{L S E}}\tilde{z}_{j},\quad\mathrm{l o g s o f t m a x}(\mathbf{z})_{k}=\tilde{z}_{k}-\mathrm{s o f t p l u s}(-m) $$ 
 
-For hard-target cross-entropy with target t, we can use t directly in place of  $ i_{max} $ without computing an arg max:
+For hard-target cross-entropy with target $t$, we can use $t$ directly in place of $ i_{max} $ without computing an arg max:
 
  $$ m=-\mathop{\mathrm{L S E}}_{j\neq t}(z_{j}-z_{t}),\qquad\mathcal{L}(\mathbf{z},t)=\log(1+e^{-m})=\operatorname{s o f t p l u s}(-m). $$ 
 
@@ -79,7 +79,7 @@ Because the $t$-th slot is replaced with the constant 0 rather than $z_t - z_t$,
  $$ g_{j}=e^{z_{j}-z_{t}-\mathcal{L}}=\frac{e^{z_{j}-z_{t}}}{1+e^{-m}}\quad\mathrm{f o r~}j\neq t,\qquad g_{t}=-\sum_{i\neq t}g_{j}=-\frac{e^{-m}}{1+e^{-m}}. $$ 
 
 Here is a JAX implementation of logsoftmax, softmax, and hard-target cross-entropy, which remains accurate down to exponent underflow and satisfies  $ \sum_k g_k = 0 $:
-
+```py
 import jax, jax.numpy as jnp, optax
 
 def log_softmax(z):
@@ -96,12 +96,12 @@ softmax = lambda z: jnp.exp(log_softmax(z))
 def cross_entropy(z, t):
     z_t = jnp.take_along_axis(z, t[... , None], axis=-1)  # Target logit.
     is_t = jax.nn.one_hot(t, z.shape[-1], dtype=bool)  # Target mask.
-    others = jnp.where(is_t, -jnp.inf, z - z_t))  # Exclude target from sum.
+    others = jnp.where(is_t, -jnp.inf, z - z_t)  # Exclude target from sum.
     m = -jax.nn.logsumexp(others, axis=-1)  # Logit margin.
     return jax.nn.softplus(-m)  # -log_softmax(z)_t.
-
+```
 As an example, consider  $ \mathbf{z} = [9.0, -9.0, -9.0] $ and  $ t = 0 $. The standard  $ \mathrm{jax.nn} $ and  $ \mathrm{optax} $ implementations return zero for the target log-probability, loss, and target gradient, while our functions return accurate values whose gradients sum to zero:
-
+```py
 z, t = jnp.array([9.0, -9.0, -9.0], dtype=jnp.float32), jnp.array(0)
 std_ce = optax.softmax_cross_entropy_with_integer_labels
 jax.nn.log_softmax(z)  # -> [0.0, -18.0, -18.0]
@@ -110,7 +110,7 @@ jax.value_and_grad(std_ce)(z, t)  # -> 0.0, [0.0, 1.523e-8, 1.523e-8]
 log_softmax(z)  # -> [-3.046e-8, -18.0, -18.0]
 jax.grad(lambda z: softmax(z)[0])(z)  # -> [3.046e-8, -1.523e-8, -1.523e-8]
 jax.value_and_grad(cross_entropy)(z, t)  # -> 3.046e-8, [-3.046e-8, 1.523e-8, 1.523e-8]
-
+```
 ## 3 SOFTMAX CANCELLATION
 
 Given student logits  $ \mathbf{z}_S \in \mathbb{R}^K $ and teacher logits  $ \mathbf{z}_T \in \mathbb{R}^K $, standard soft-target cross-entropy computes  $ \mathbf{p} = \text{softmax}(\mathbf{z}_T) $ and evaluates
@@ -119,47 +119,39 @@ Given student logits  $ \mathbf{z}_S \in \mathbb{R}^K $ and teacher logits  $ \m
 
 As the student logits approach the teacher logits ( $ z_S \to z_T $), the true gradient  $ \mathbf{g} = \mathbf{q} - \mathbf{p} $ shrinks toward  $ \mathbf{0} $ and equals  $ \mathbf{0} $ when  $ z_S = z_T $. In floating point, however, computing  $ \mathbf{q} $ and  $ \mathbf{p} $ separately and subtracting them (Equation 8) loses precision when  $ z_S $ is close to  $ z_T $, because the small logit difference  $ \delta = z_S - z_T $ is lost when  $ \mathbf{q} $ and  $ \mathbf{p} $ are rounded to probabilities before being subtracted (Figure 1b). Worse, because  $ \mathbf{p} = \text{softmax}(z_T) $ in the forward pass and  $ \mathbf{q} = \exp(\text{logsoftmax}(z_S)) $ in the backward pass are evaluated using slightly different sequences of operations,  $ \mathbf{q} $ and  $ \mathbf{p} $ do not match to machine precision even when  $ z_S = z_T $, leaving a non-zero gradient  $ \tilde{\mathbf{g}} = \mathbf{q} - \mathbf{p} \neq \mathbf{0} $.
 
-To avoid subtracting nearly equal probabilities, we pass $\mathbf{z}_T$ directly to our loss function and compute $\mathbf{q} - \mathbf{p}$ in log space using $\text{expm}1(x) = e^x - 1$ and $\log \text{lp}(x) = \log(1 + x)$. Given $\delta = \mathbf{z}_S - \mathbf{z}_T$, we center $\delta$ under $\mathbf{p}$ and write the log-ratio $s_k = \log(q_k / p_k)$ and difference $u_k = q_k - p_k$ as:
+To avoid subtracting nearly equal probabilities, we pass $\mathbf{z}_T$ directly to our loss function and compute $\mathbf{q} - \mathbf{p}$ in log space using $\text{expm1}(x) = e^x - 1$ and $\text{log1p}(x) = \log(1 + x)$. Given $\delta = \mathbf{z}_S - \mathbf{z}_T$, we center $\delta$ under $\mathbf{p}$ and write the log-ratio $s_k = \log(q_k / p_k)$ and difference $u_k = q_k - p_k$ as:
 
- $$ d_{k}=\delta_{k}-\sum_{i}p_{i}\delta_{i},\qquad s_{k}=d_{k}-\log\mathrm{l p}\left(\sum_{i}p_{i}\operatorname{e x p m}1(d_{i})\right),\qquad u_{k}=p_{k}\operatorname{e x p m}1(s_{k}). $$ 
+ $$ d_{k}=\delta_{k}-\sum_{i}p_{i}\delta_{i},\qquad s_{k}=d_{k}-\log1p\left(\sum_{i}p_{i}\operatorname{e x p m 1}(d_{i})\right),\qquad u_{k}=p_{k}\operatorname{e x p m 1}(s_{k}). $$ 
 
-Because $\sum_i p_i d_i = 0$ and $\text{expm1}(x) \geq x$, the input to $\log_1p$ is always non-negative. We then set $g_k = u_k - q_k \sum_i u_i$ to remove any remaining floating-point drift from $\sum_k g_k = 0$. Because $d_k, s_k$, and $u_k$ are evaluated using $\text{expm1}$ and $\log_1p$ without adding or subtracting $1$, $\mathbf{g}$ remains accurate as $\mathbf{z}_S \to \mathbf{z}_T$ and is $\mathbf{0}$ when $\mathbf{z}_S = \mathbf{z}_T$. Here is a JAX implementation of soft-target cross-entropy (using $\log\_softmax$ and $\text{softmax}$ from Section 2), which uses $\text{jax.lax.stop\_gradient}(\text{sg})$ to return the forward loss while substituting $\mathbf{g}$ in the backward mass:
-
+Because $\sum_i p_i d_i = 0$ and $\text{expm1}(x) \geq x$, the input to $\text{log1p}$ is always non-negative. We then set $g_k = u_k - q_k \sum_i u_i$ to remove any remaining floating-point drift from $\sum_k g_k = 0$. Because $d_k, s_k$, and $u_k$ are evaluated using $\text{expm1}$ and $\text{log1p}$ without adding or subtracting $1$, $\mathbf{g}$ remains accurate as $\mathbf{z}_S \to \mathbf{z}_T$ and is $\mathbf{0}$ when $\mathbf{z}_S = \mathbf{z}_T$. Here is a JAX implementation of soft-target cross-entropy (using $\log\_softmax$ and $\text{softmax}$ from Section 2), which uses $\text{jax.lax.stop\_gradient}(\text{sg})$ to return the forward loss while substituting $\mathbf{g}$ in the backward mass:
+```py
 def soft_target_cross_entropy(z_S, z_T):
     log_q = log_softmax(z_S)
     q, p = jnp.exp(log_q), softmax(z_T)
-    delta = z_S - z_T
-    d = delta - jnp.sum(p * delta, axis=-1, keepdimes=True)
-    s = d - jnp.loglp(jnp.sum(p * jnp.exp1(d), axis=-1, keepdimes=True))
-    u = p * jnp.exp1(s)
-    g = u - q * jnp.sum(u, axis=-1, keepdimes=True)
+    delta = z_S - z_T                                                       # Logit difference.
+    d = delta - jnp.sum(p * delta, axis=-1, keepdims=True)                  # Center under p.
+    s = d - jnp.log1p(jnp.sum(p * jnp.expm1(d), axis=-1, keepdims=True))    # log(q / p).
+    u = p * jnp.expm1(s)                                                    # Difference q - p.
+    g = u - q * jnp.sum(u, axis=-1, keepdims=True)                          # Ensure sum(g) = 0.
     sg = jax.lax.stop_gradient
-    loss = -jnp.sum(p * sg(log_q), axis=-1)
-    return loss + jnp.sum(sg(g) * (z_S - sg(z_S)), axis=-1)
-
-# Logit difference.
-# Center under p.
-# log(q / p).
-# Difference q - p.
-# Ensure sum(g) = 0.
-
-# Forward loss.
-# Custom gradient g.
-
+    loss = -jnp.sum(p * sg(log_q), axis=-1)                                 # Forward loss.
+    return loss + jnp.sum(sg(g) * (z_S - sg(z_S)), axis=-1)                 # Custom gradient g.
+```
 As an example, let  $ z_S $ be a small fp32 perturbation of  $ z_T $. Standard soft-target cross-entropy shrinks the second gradient entry by  $ 3\times $, flips the sign of the third, and fails to sum to zero, while our implementation matches the exact fp64 gradient:
-
+```
 z_T = jnp.array([2.0, 1.0, 0.0], dtype=jnp.float32)
 z_S = z_T + jnp.array([-1e-7, 1e-7, 0.0], dtype=jnp.float32)
 std_soft_ce = lambda z_S, z_T: -jnp.sum(jax.nn.softmax(z_T) * jax.nn.log_softmax(z_S))
-jax.grad(std_soft_ce)(z_S, z_T)    # -> [-5.96046e-8, 1.451589e-8, -1.123343e-9]
-jax.grad(soft_target_cross_entropy)(z_S, z_T)  # -> [-4.59550e-8, 4.144190e-8, 4.513142e-9]
-# Exact (float64) gradient: [-4.59550e-8, 4.144190e-8, 4.513142e-9]
+jax.grad(std_soft_ce)(z_S, z_T)    # -> [-5.960464e-8, 1.451589e-8, -1.123343e-9]
+jax.grad(soft_target_cross_entropy)(z_S, z_T)  # -> [-4.595504e-8, 4.144190e-8, 4.513142e-9]
+# Exact (float64) gradient: [-4.595504e-8, 4.144190e-8, 4.513142e-9]
+```
 
 ## 4 THE SLINGSHOT MECHANISM
 
 In grokking (Power et al., 2022), a network quickly memorizes the training set  $ (q_t \to 1) $ and generalizes much later. While studying grokking on modular addition with Adam (Kingma & Ba, 2015; Loshchilov & Hutter, 2019), Thilak et al. (2022) observed the Slingshot Mechanism, where training after memorization alternates between flat loss plateaus near zero and sudden loss spikes that coincide with jumps in test accuracy.
 
-These Slingshot spikes are a direct consequence of Softmax Collapse (Section 2). Recall that AdamW updates parameters  $ \boldsymbol{\theta} $ by subtracting  $ \eta(\hat{\mathbf{m}}/(\sqrt{\hat{\mathbf{v}}+\epsilon})+\lambda\boldsymbol{\theta}) $, where  $ \hat{\mathbf{m}} $ and  $ \hat{\mathbf{v}} $ are bias-corrected moving averages of the parameter gradient  $ \mathbf{g} = \nabla_{\boldsymbol{\theta}}\mathcal{L}(\boldsymbol{\theta}) $ and its square (with decay rates  $ \beta_1, \beta_2 $). After memorization, the logit margins  $ m $ grow as the network pushes its target probabilities toward 1. Once an example's margin exceeds the precision cliff  $ c_d $, standard cross-entropy rounds its target gradient  $ \tilde{g}_t $ to zero while its non-target gradients  $ \tilde{g}_j > 0 $ ( $ j \neq t $) remain positive. When all examples in a batch sit above  $ c_d $, the parameter gradients nearly vanish and Adam's second moment  $ \hat{v}_i $ decays exponentially toward zero while weight decay slowly shrinks the parameters. Eventually, weight decay or the residual non-target updates pull a few examples back below  $ c_d $, where their target
+These Slingshot spikes are a direct consequence of Softmax Collapse (Section 2). Recall that AdamW updates parameters  $ \boldsymbol{\theta} $ by subtracting  $ \eta(\hat{\mathbf{m}}/(\sqrt{\hat{\mathbf{v}}+\epsilon})+\lambda\boldsymbol{\theta}) $, where  $ \hat{\mathbf{m}} $ and  $ \hat{\mathbf{v}} $ are bias-corrected moving averages of the parameter gradient  $ \mathbf{g} = \nabla_{\boldsymbol{\theta}}\mathcal{L}(\boldsymbol{\theta}) $ and its square (with decay rates  $ \beta_1, \beta_2 $). After memorization, the logit margins  $ m $ grow as the network pushes its target probabilities toward 1. Once an example's margin exceeds the precision cliff  $ c_d $, standard cross-entropy rounds its target gradient  $ \tilde{g}_t $ to zero while its non-target gradients  $ \tilde{g}_j > 0 $ ( $ j \neq t $) remain positive. When all examples in a batch sit above  $ c_d $, the parameter gradients nearly vanish and Adam's second moment  $ \hat{v}_i $ decays exponentially toward zero while weight decay slowly shrinks the parameters. Eventually, weight decay or the residual non-target updates pull a few examples back below  $ c_d $, where their target gradients  $ \tilde{g}_t \approx -e^{-m} $ abruptly turn back on. Because  $ \sqrt{\hat{v}_i} $ decayed while those examples were above  $ c_d $, Adam divides the restored gradients by a very small denominator  $ \sqrt{\hat{v}_i} + \epsilon $, producing a large parameter step that spikes the training loss, resets  $ \hat{v}_i $, and repeats the cycle. With our fixed cross-entropy, the target-logit gradient  $ g_t = -e^{-m}/(1 + e^{-m}) $ does not round to zero at  $ c_d $, so  $ \hat{m}_i $ and  $ \sqrt{\hat{v}_i} $ decay smoothly together and Slingshot spikes disappear (Figure 2).
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a1f9a0e-eeb4-4c8f-bca1-fc707b137aba/markdown_0/imgs/img_in_chart_box_219_162_1005_491.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-10-24T03%3A36%3A51Z%2F-1%2F%2F8ef18d7ee152a20bc1ec7272b5e7af67a34784dfe470e54bf5581c3b6a9b4d2d" alt="Image" width="64%" /></div>
 
@@ -175,8 +167,7 @@ These Slingshot spikes are a direct consequence of Softmax Collapse (Section 2).
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 2: The Slingshot mechanism (Thilak et al., 2022) with and without weight decay (5 random seeds, fp32). Top row ($a+b$ mod 31, $\lambda=1$, $\epsilon=10^{-8}$, Varma et al. 2023): Standard cross-entropy hits the fp32 cliff ($m=c_{32} \approx 16.6$, where loss rounds to 0) and repeatedly drops and rebounds, slowing and degrading grokking; fixed cross-entropy crosses $c_{32}$ smoothly, groks faster on all 5 seeds, and saturates just above $c_{32}$ at $m \approx 18.4$ (Section 5). Bottom row ($a^2+b^2 \mod 97$, $\lambda=0$, $\epsilon=10^{-16}$, Doshi et al. 2024): Without weight decay, hitting $c_{32}$ around step 1250 triggers a spike that drops standard cross-entropy test accuracy from 61% to 23%, whereas fixed cross-entropy continues smoothly to 85%.</div> </div>
 
-
-gradients  $ \tilde{g}_t \approx -e^{-m} $ abruptly turn back on. Because  $ \sqrt{\hat{v}_i} $ decayed while those examples were above  $ c_d $, Adam divides the restored gradients by a very small denominator  $ \sqrt{\hat{v}_i} + \epsilon $, producing a large parameter step that spikes the training loss, resets  $ \hat{v}_i $, and repeats the cycle. With our fixed cross-entropy, the target-logit gradient  $ g_t = -e^{-m}/(1 + e^{-m}) $ does not round to zero at  $ c_d $, so  $ \hat{m}_i $ and  $ \sqrt{\hat{v}_i} $ decay smoothly together and Slingshot spikes disappear (Figure 2).
+<br>
 
 Whether Slingshot spikes appear to help or hurt generalization depends on how the network’s weight norm is controlled (Figure 2). When a network uses LayerNorm before the output layer and no weight decay (Thilak et al., 2022; Prieto et al., 2025), growing the pre-LayerNorm weights does not change the logits, but it does shrink the effective step size  $ \eta / \|\theta\|_2 $; each Slingshot spike inflates  $ \|\theta\|_2 $ and acts as an accidental learning-rate decay. When weight norms are already controlled by weight decay (Varma et al., 2023), Slingshot spikes at  $ c_{32} $ only slow down and hurt grokking ( $ 94 \pm 5\% $ vs.  $ 100 \pm 0\% $ test accuracy on  $ a + b $ mod 31; Figure 2, top). And when neither LayerNorm nor weight decay is used (Doshi et al., 2024), a single Slingshot spike at  $ c_{32} $ is destructive: on  $ a^2 + b^2 $ mod 97 ( $ \lambda = 0, \epsilon = 10^{-16} $), standard cross-entropy tracks fixed cross-entropy up to 61% test accuracy until  $ m $ hits  $ c_{32} $ around step 1250, where a spike drops test accuracy to 23% (and from 60% to 21% on  $ a^3 + b $ mod 97), while fixed cross-entropy continues smoothly to 85% (Figure 2, bottom).
 
@@ -186,11 +177,11 @@ In Figure 2a, our fixed cross-entropy eliminates the precision cliff at $c_{32} 
 
  $$ \frac{\hat{m}_{i}}{\sqrt{\hat{v}_{i}}+\epsilon}+\lambda\theta_{i}=0\quad\Longrightarrow\quad\frac{g_{i}}{|g_{i}|+\epsilon}+\lambda\theta_{i}=0\quad\forall i. $$ 
 
-Here $\eta$, $\beta_1$, and $\beta_2$ cancel out, so RMSProp (Tieleman & Hinton, 2012) and LaProp (Ziyin et al., 2020) share the same stationary point. After memorization, the gradients shrink exponentially with the margin ($|g_i| \propto e^{-m}$). If $\epsilon = 0$, the normalized gradient $g_i/|g_i| = \mathrm{sign}(g_i)$ has a magnitude of 1
+Here $\eta$, $\beta_1$, and $\beta_2$ cancel out, so RMSProp (Tieleman & Hinton, 2012) and LaProp (Ziyin et al., 2020) share the same stationary point. After memorization, the gradients shrink exponentially with the margin ($|g_i| \propto e^{-m}$). If $\epsilon = 0$, the normalized gradient $g_i/|g_i| = \mathrm{sign}(g_i)$ has a magnitude of 1 no matter how small $ |g_i| $ becomes, which causes the margin to grow until the gradients underflow. When  $ \epsilon > 0 $, however, the normalized gradient has magnitude  $ \approx 1 $ while  $ |g_i| \gg \epsilon $, and shrinks as  $ g_i / \epsilon \propto e^{-m} $ once  $ |g_i| \ll \epsilon $ (Figure 3). Balancing this shrinking step against weight decay  $ \lambda\theta_i $ requires  $ |g_i| \approx \epsilon \lambda |\theta_i| $ (Wortsman et al., 2024; Molybog et al., 2023; Everett et al., 2024; Kosson et al., 2024), which acts like an  $ L_2 $ regularizer with weight  $ \epsilon \lambda $ (Rosset et al., 2004; Soudry et al., 2018). Since  $ |g_i| \propto e^{-m} $, the margin stops growing at:
 
-no matter how small  $ |g_i| $ becomes, which causes the margin to grow until the gradients underflow. When  $ \epsilon > 0 $, however, the normalized gradient has magnitude  $ \approx 1 $ while  $ |g_i| \gg \epsilon $, and shrinks as  $ g_i / \epsilon \propto e^{-m} $ once  $ |g_i| \ll \epsilon $ (Figure 3). Balancing this shrinking step against weight decay  $ \lambda\theta_i $ requires  $ |g_i| \approx \epsilon \lambda |\theta_i| $ (Wortsman et al., 2024; Molybog et al., 2023; Everett et al., 2024; Kosson et al., 2024), which acts like an  $ L_2 $ regularizer with weight  $ \epsilon \lambda $ (Rosset et al., 2004; Soudry et al., 2018). Since  $ |g_i| \propto e^{-m} $, the margin stops growing at:
+ $$ m^{\star}(\epsilon)\approx\log(1/\epsilon)\,. $$ 
 
- $$ m^{\star}(\epsilon)\approx\log(^{1}/\epsilon)\,. $$ 
+Equation 11 explains why the default $\epsilon = 10^{-8}$ causes Slingshot in fp32: its equilibrium $\log(1/\epsilon) \approx 18.4$ sits just above the fp32 cliff $c_{32} \approx 16.6$ (Figure 3), so standard cross-entropy hits the cliff right before reaching equilibrium (whereas for $\epsilon \geq 10^{-7}$, $\log(1/\epsilon) \leq 16.1 < c_{32}$ and standard cross-entropy settles without spiking). To verify Equation 11 across many orders of magnitude down to $\epsilon = 0$ in fp32 (Figure 4), we use LaProp and update $\sqrt{\tilde{\mathbf{v}}}$ directly without squaring $g_i^2$ (which would otherwise underflow in fp32 once $|g_i| < 2^{-63}$, or $m \approx 38$).
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a1f9a0e-eeb4-4c8f-bca1-fc707b137aba/markdown_1/imgs/img_in_chart_box_213_373_595_598.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-10-24T03%3A36%3A52Z%2F-1%2F%2Ff209c2bb645739a21880fc4bf590b391a5f40a7c2afee47d04c79acfed89e366" alt="Image" width="31%" /></div>
 
@@ -200,15 +191,7 @@ no matter how small  $ |g_i| $ becomes, which causes the margin to grow until th
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 3: Normalized Adam step  $ |g_t|/(|g_t| + \epsilon) $ vs. logit margin  $ m $ at  $ \epsilon = 10^{-8} $. With our fixed cross-entropy, the step stays near 1 and decays smoothly around  $ \log(1/\epsilon) \approx 18.4 $, whereas standard CE zeroes out  $ \tilde{g}_t $ at  $ c_{16} \approx 5.5 $ and  $ c_{32} \approx 16.6 $.</div> </div>
 
-
-<div style="text-align: center;"><div style="text-align: center;">Equation 11 explains why the default $\epsilon = 10^{-8}$ causes Slingshot in fp32: its equilibrium $\log(1/\epsilon) \approx 18.4$ sits just above the fp32 cliff $c_{32} \approx 16.6$ (Figure 3), so standard cross-entropy hits the cliff right before reaching equilibrium (whereas for $\epsilon \geq 10^{-7}$, $\log(1/\epsilon) \leq 16.1 < c_{32}$ and standard cross-entropy settles without spiking). To verify Equation 11 across many orders of magnitude down to $\epsilon = 0$ in fp32 (Figure 4), we use LaProp and update $\sqrt{\tilde{\mathbf{v}}}$ directly without squaring $g_i^2$ (which would otherwise underflow in fp32 once $|g_i| < 2^{-63}$, or $m \approx 38$).</div> </div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">(a) With weight decay  $ \lambda = 1 $</div> </div>
-
-
-<div style="text-align: center;"><div style="text-align: center;">(b) Without weight decay  $ \lambda = 0 $</div> </div>
-
+<br>
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a1f9a0e-eeb4-4c8f-bca1-fc707b137aba/markdown_1/imgs/img_in_chart_box_336_774_881_1058.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-10-24T03%3A36%3A52Z%2F-1%2F%2F4de54b88d24cc786316160328b0e11fb77b619c076294b69c070fe71b0bf0e57" alt="Image" width="44%" /></div>
 
@@ -218,7 +201,7 @@ no matter how small  $ |g_i| $ becomes, which causes the margin to grow until th
 
 ## 6 GROKKING ACROSS PRECISIONS AND BENCHMARKS
 
-To see how the precision cliff behaves across floating-point formats, we follow Varma et al. (2023) and Lyle et al. (2025) and train a 1-layer width-64 ReLU Transformer on  $ a + b \mod 31 $ (50% training split) for 10,000 epochs of full-batch AdamW with  $ \eta = 10^{-3} $,  $ \beta_1 = 0.9 $,  $ \beta_2 = 0.98 $, and  $ \lambda = 1 $. We vary only the loss function (standard vs. fixed cross-entropy), the floating-point precision (bf16, fp32, fp64), and  $ \epsilon \in \{10^{-8}, 10^{-12}, 10^{-16}\} $ (Figure 5, Table 1). At  $ \epsilon = 10^{-8} $ (Figure 5, top), standard cross-entropy stalls at  $ c_{16} \approx 5.5 $ in bf16 and repeatedly spikes at  $ c_{32} \approx 16.6 $ in fp32, whereas our fixed cross-entropy crosses both cliffs smoothly to the equilibrium  $ \log(1/\epsilon) \approx 18.4 $ and reaches 100% test accuracy in all three precisions. Reducing  $ \epsilon $ to  $ 10^{-16} $ (Figure 5, bottom) raises the equilibrium to
+To see how the precision cliff behaves across floating-point formats, we follow Varma et al. (2023) and Lyle et al. (2025) and train a 1-layer width-64 ReLU Transformer on  $ a + b \mod 31 $ (50% training split) for 10,000 epochs of full-batch AdamW with  $ \eta = 10^{-3} $,  $ \beta_1 = 0.9 $,  $ \beta_2 = 0.98 $, and  $ \lambda = 1 $. We vary only the loss function (standard vs. fixed cross-entropy), the floating-point precision (bf16, fp32, fp64), and  $ \epsilon \in \{10^{-8}, 10^{-12}, 10^{-16}\} $ (Figure 5, Table 1). At  $ \epsilon = 10^{-8} $ (Figure 5, top), standard cross-entropy stalls at  $ c_{16} \approx 5.5 $ in bf16 and repeatedly spikes at  $ c_{32} \approx 16.6 $ in fp32, whereas our fixed cross-entropy crosses both cliffs smoothly to the equilibrium  $ \log(1/\epsilon) \approx 18.4 $ and reaches 100% test accuracy in all three precisions. Reducing  $ \epsilon $ to  $ 10^{-16} $ (Figure 5, bottom) raises the equilibrium to  $ \log(1/\epsilon) \approx 36.8 > c_{64} $, which causes even fp64 standard cross-entropy to break at  $ c_{64} \approx 36.7 $ while fixed cross-entropy converges smoothly in every precision.
 
 <div style="text-align: center;"><img src="https://pplines-online.bj.bcebos.com/deploy/official/paddleocr/pp-ocr-vl-16-online//4a1f9a0e-eeb4-4c8f-bca1-fc707b137aba/markdown_2/imgs/img_in_chart_box_212_157_1001_470.jpg?authorization=bce-auth-v1%2FALTAKDN8mY5KlNI7zaRpLmOqrw%2F2026-10-24T03%3A36%3A54Z%2F-1%2F%2F72f2c39801846c21ec7a273b8d8e68de421ee6a47e76eba5bbdca9218bf0b5f0" alt="Image" width="64%" /></div>
 
@@ -234,8 +217,7 @@ To see how the precision cliff behaves across floating-point formats, we follow 
 
 <div style="text-align: center;"><div style="text-align: center;">Figure 5: Standard cross-entropy fails at the precision cliff  $ c_d $ of its floating-point format; fixed cross-entropy removes the cliff across all precisions ( $ a + b \mod 31 $,  $ \lambda = 1 $; 2 of 5 seeds shown). Top:  $ \epsilon = 10^{-8} $. Bottom:  $ \epsilon = 10^{-16} $, where even fp64 standard cross-entropy fails at  $ c_{64} $ while fixed cross-entropy converges smoothly.</div> </div>
 
-
- $ \log(1/\epsilon) \approx 36.8 > c_{64} $, which causes even fp64 standard cross-entropy to break at  $ c_{64} \approx 36.7 $ while fixed cross-entropy converges smoothly in every precision.
+<br>
 
 In Table 1 we also compare against two recent methods designed to ameliorate Softmax Collapse by modifying the gradients or the loss function. Liu et al. (2026) subtract the mean logit gradient from each entry so the gradients sum to zero (“Zero-sum Proj.”). However, once  $ m > c_{32} $ and  $ \tilde{g}_t = 0 $, subtracting the mean only gives the target logit  $ -1/K $ of the total non-target gradient, which stalls the margin near 18 and drops test accuracy below 50% for  $ \epsilon \leq 10^{-12} $. Prieto et al. (2025) propose “StableMax,” which replaces  $ \exp(x) $ in softmax with a piecewise rational function  $ (x + 1 $ for  $ x \geq 0 $ and  $ 1/(1 - x) $ for  $ x < 0 $). Because this function grows linearly instead of exponentially, logit margins blow up to  $ 10^3 - 10^4 $ and test accuracy remains lower than with our fixed cross-entropy across all values of  $ \epsilon $.
 
@@ -295,7 +277,7 @@ H. Liu, Y. Cao, Z. Li, and Y. Zhou. Grokking or glitching? How low-precision dri
 
 Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. ICLR, 2019.
 
-Clare Lyle, Ghada Sokar, András Gygry, and Razvan Pascanu. What can grokking teach us about learning under non-stationarity? Conference on Lifelong Learning Agents, 2025.
+Clare Lyle, Ghada Sokar, András György, and Razvan Pascanu. What can grokking teach us about learning under non-stationarity? Conference on Lifelong Learning Agents, 2025.
 
 Igor Molybog, Peter Albert, Moya Chen, Zachary DeVito, David Esiobu, Naman Goyal, Punit Singh Koura, Sharan Narang, Andrew Poulton, Ruan Silva, et al. A theory on Adam instability in large-scale machine learning. arXiv:2304.09871, 2023.
 
