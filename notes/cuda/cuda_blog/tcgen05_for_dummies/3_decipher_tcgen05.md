@@ -4,18 +4,22 @@
 >
 > 本节：[Decipher tcgen05](../../../../markdowns/blog/tcgen05_for_dummies.md#decipher-tcgen05)
 
-本文面向还不了解 `tcgen05.mma` 的读者。上一节停在「TMA 把 A/B tile 拷贝进 shared memory，并用 `mbarrier` 等到拷贝完成」。这一节补上：**怎样用 Blackwell 的 Tensor Core 做矩阵乘，以及结果怎样写回。**
+本文面向还不了解 `tcgen05.mma` 的读者。到上一篇为止，数据已经能安全到达 shared memory。这一节补上：**怎样用 Blackwell 的 Tensor Core 做矩阵乘，以及结果怎样写回。**
 
 完整顺序是：
 
 ```
 分配 Tensor memory
-    → TMA 按硬件要求的布局拷贝 A/B
-    → tcgen05.mma 把结果累加到 Tensor memory
-    → tcgen05.commit + mbarrier 等待 MMA 完成
-    → tcgen05.ld 把结果读到寄存器并写回
+    → 发出 TMA，按硬件要求的布局拷贝 A/B
+    → mbarrier_wait，等到这次 TMA 完成
+    → tcgen05.fence::after_thread_sync
+    → tcgen05.mma，把结果累加到 Tensor memory
+    → tcgen05.commit + mbarrier，等待 MMA 完成
+    → tcgen05.ld 读到寄存器，tcgen05.wait::ld 等到这次 ld 完成，再写回
     → 释放 Tensor memory
 ```
+
+发出 TMA 之后不能直接发 `mma`。`mbarrier_wait` 等到拷贝完成；源码里在 `wait` 和 `mma` 之间还有一条 `tcgen05.fence::after_thread_sync`。第 2 篇说过这条 fence，这里不展开。
 
 作者第一次把这条流程写对时，速度只有 CuBLAS 的约 17%。这一节的目标是正确，不是最快。真正难懂的不是指令的完整字符串，而是 **A/B 在 shared memory 里必须按 `8×16B` 连续排列**，以及 LBO / SBO 如何描述这个排列。
 
@@ -26,9 +30,9 @@
 ```
 D = A @ B
 ```
-或
+`enable-input-d` 非 0 时，加上这一格里已有的累加器：
 ```
-D = A @ B + C
+D = A @ B + D
 ```
 和前两代的差别：
 
@@ -37,6 +41,8 @@ D = A @ B + C
 | Ampere | `mma` | 寄存器 | 寄存器 | `m16n8k16` |
 | Hopper | `wgmma.mma_async` | shared memory | 寄存器 | `m64n256k16` |
 | Blackwell | `tcgen05.mma` | shared memory | **Tensor memory** | `m128n256k16` |
+
+这一节的 A 和 B 都从 shared memory 读。硬件也允许把 A 放在 Tensor memory，这里的 kernel 不用。
 
 对读者最重要的三件事：
 
@@ -54,8 +60,8 @@ Tensor memory 是 Blackwell 上专门给 MMA 累加器用的一块存储，容�
 
 - **分配**（`tcgen05.alloc`）：按列分配。128 行总是整行一起分配。输出 tile 是 `[BLOCK_M, BLOCK_N]` 且 `BLOCK_M ≤ 128`，所以分配 `BLOCK_N` 列。
 - **释放**（`tcgen05.dealloc`）：kernel 结束前必须自己释放，不会自动释放。
-- 分配和释放都必须由 **一个完整 warp** 发出，不能只让 `tid == 0` 发出这两条指令。
-- `tcgen05.alloc` 会返回这块 Tensor memory 的起始地址。作者在整个 kernel 生命周期里只调用一次 `alloc`（开头分配 `BLOCK_N` 列，主循环一直用这一块，结束前再 `dealloc`），这时返回地址几乎总是 0，可以先按 0 使用。如果同一次 kernel 里连续分配多块，返回值才可能不是 0。
+- 分配和释放都必须由 **恰好一个 warp** 发出，而且 32 个 lane 都要参加（`.sync.aligned`）。不能只让 `tid == 0` 发，也不是 warp 越多越好。
+- `tcgen05.alloc` 把起始地址写进 `tmem_addr`。作者在整个 kernel 里只分配一次（开头分配 `BLOCK_N` 列，主循环一直用这一块，结束前再 `dealloc`），这时读到的值几乎总是 0。代码仍从 `tmem_addr[0]` 读取，不要把 0 写死。同一次 kernel 里如果连续分配多块，返回值就可能不是 0。
 - 相关访存指令：`tcgen05.ld`（从 Tensor memory 读到寄存器，epilogue 使用）、`tcgen05.st`、`tcgen05.cp`。
 
 和 `mbarrier` 初始化放在一起时：warp 0 的 lane 0 初始化 `mbarrier`，另一个 warp 分配 Tensor memory，然后 `__syncthreads()`，让整个 CTA 都看见已初始化的 `mbarrier` 和已分配的 Tensor memory。
@@ -90,10 +96,10 @@ void tcgen05_mma_f16(int taddr, uint64_t a_desc, uint64_t b_desc, uint32_t i_des
 
 | 参数 | 对应 | 作用 |
 |---|---|---|
-| `taddr` | `[d-tmem]` | Tensor memory 累加器地址。只 `alloc` 一次时几乎总是 0 |
+| `taddr` | `[d-tmem]` | Tensor memory 累加器地址。只 `alloc` 一次时，从 `tmem_addr[0]` 读到的值几乎总是 0 |
 | `a_desc` / `b_desc` | `a-desc` / `b-desc` | 64-bit shared memory descriptor，描述 A/B 的排列和字节偏移 |
 | `i_desc` | `idesc` | 32-bit，编码数据类型和 MMA 形状 |
-| `enable_input_d` | `enable-input-d` | 0 表示 `D=A@B`，非 0 表示 `D=A@B+C`。`setp.ne` 把它变成谓词 `p` |
+| `enable_input_d` | `enable-input-d` | 0 表示 `D=A@B`，非 0 表示 `D=A@B+D`，加上这一格里已有的累加器。`setp.ne` 把它变成谓词 `p` |
 | `CTA_GROUP` | `cta_group` | 模板参数，默认 1，表示单 CTA；后面 2-SM 会改成 2 |
 
 `kind::f16` 写死在这条 wrapper 里，表示走 FP16/BF16 路径。文档里的 `disable-output-lane` 和 `scale-input-d` 这里没有用。
@@ -109,9 +115,13 @@ constexpr uint32_t i_desc = (1U << 4U)   // 累加器 = FP32
                           ;
 ```
 
-主循环里只由 1 个线程发出。同一 `BLOCK_K` 上先做一次不累加（或接上前一个 K tile），再沿 K 每 32 字节累加一次；全部发完后 `tcgen05.commit`，用同一份 `mbarrier` 等待 MMA 完成：
+主循环里只由 1 个线程发出。同一 `BLOCK_K` 上，先等这次 TMA，再发 fence，然后做一次不累加（或接上前一个 K tile），再沿 K 每 32 字节累加一次。全部发完后 `tcgen05.commit`，用同一份 `mbarrier` 等待 MMA 完成：
 
 ```cpp
+mbarrier_wait(mbar_addr, phase);     // 等这次 TMA
+phase ^= 1;
+asm volatile("tcgen05.fence::after_thread_sync;");  // v1 在 wait 和 mma 之间有这条
+
 tcgen05_mma_f16(taddr, make_desc(A_smem, BLOCK_M), make_desc(B_smem, BLOCK_N), i_desc, iter_k);
 for (int k = 1; k < BLOCK_K / MMA_K; k++) {
   uint64_t a_desc = make_desc(A_smem + k * BLOCK_M * 32, BLOCK_M);
@@ -120,9 +130,11 @@ for (int k = 1; k < BLOCK_K / MMA_K; k++) {
 }
 asm volatile("tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];"
             :: "r"(mbar_addr) : "memory");
+mbarrier_wait(mbar_addr, phase);     // 等这次 MMA
+phase ^= 1;
 ```
 
-K 循环里同一份 `mbarrier` 用两次：一次等 TMA，一次等 MMA，靠 phase 翻转区分。`a_desc` / `b_desc` 里的 LBO、SBO 下一节再讲。
+K 循环里同一份 `mbarrier` 用两次：一次等 TMA，一次等 MMA，靠 phase 翻转区分。`a_desc` / `b_desc` 里的 LBO、SBO 在下面 3.4 讲。
 
 ## 3.4 作者在 LBO / SBO 上走的弯路
 
@@ -169,7 +181,7 @@ Modular 的关键句：
 改成
 
 ```
-许多个连续切片，每个切片是 [BLOCK_M, 16B]
+许多个连续切片。一个切片是整列高度、只有 16 字节宽，形状是 [BLOCK_M, 16B]
 ```
 
 LBO / SBO 所度量的对象变了，按新布局算出的数值才是对的。
@@ -189,7 +201,7 @@ SBO = 8 * 16          // 同一切片里，跳到下一个 8×16B（固定 128 �
 
 `MMA_K` 永远是 32 字节，所以一次 MMA 要读 **两个** 16B 切片。LBO 告诉 MMA：第二个切片从哪里开始。`MMA_M` 可以小于 `BLOCK_M`，作者为简单起见始终取 `BLOCK_M = MMA_M = 128`。
 
-### 3.4.5 用两张图和一个小数把数字走一遍
+### 3.4.5 用一个小例子把数字走一遍
 
 先定一组和作者图一致的数：A 是 BF16，`BLOCK_M = 32`，`BLOCK_K = 32`（元素）。K 方向 32 个 BF16 = 64 字节 = 4 个 16B 切片。M 方向 32 行 = 4 组，每组 8 行。逻辑上看就是 4×4 个小格子，和原文图一样。
 
@@ -202,7 +214,7 @@ SBO = 8 * 16          // 同一切片里，跳到下一个 8×16B（固定 128 �
 
 同一列颜色相同，因为它们属于同一个 16B 切片；一列里上下相邻的两格，差的就是 SBO（8 行 = 128 字节）。最左边两列合起来宽 32 字节，是一次 `MMA_K`，也就是一次 MMA 要读的 **2 个格子**。
 
-**第二张图（改布局）：** [原文 `8x16B_layout.svg`](https://gau-nernst.github.io/tcgen05/8x16B_layout.svg)
+**改布局的图** [`8x16B_layout.svg`](https://gau-nernst.github.io/tcgen05/8x16B_layout.svg)：
 
 ![Updated shared memory layout for A and B](https://gau-nernst.github.io/tcgen05/8x16B_layout.svg)
 
@@ -229,7 +241,7 @@ SBO = 8 * 16          // 同一切片里，跳到下一个 8×16B（固定 128 �
 
 这 128 字节中间没有别的数据，才叫连续。硬件要的就是这样一段。
 
-**第一张图（LBO / SBO）：** [原文 `smem_desc_v1.svg`](https://gau-nernst.github.io/tcgen05/smem_desc_v1.svg)
+**LBO / SBO 的图** [`smem_desc_v1.svg`](https://gau-nernst.github.io/tcgen05/smem_desc_v1.svg)：
 
 ![My updated interpretation of LBO and SBO](https://gau-nernst.github.io/tcgen05/smem_desc_v1.svg)
 
@@ -277,7 +289,9 @@ shared memory 不再是一块 `[BLOCK_M, BLOCK_K]`，再用一次 2D TMA 拷贝�
 
 **做法 2：一次 3D TMA。** 把最后一维拆开再交换：
 
-| tile 形状（`boxDim`） | 对应的 global 布局 | 作用 |
+矩阵的形状仍是 A 的 `(M, K)` 这一类。下表右边是 `globalStrides`，是步长，不是形状。
+
+| tile 形状（`boxDim`） | `globalStrides` | 作用 |
 |---|---|---|
 | `[BLOCK_M, BLOCK_K]` | `[K, 1]` | 原来的整块 tile |
 | `[BLOCK_M, BLOCK_K/8, 8]` | `[K, 8, 1]` | 把最后一维拆成若干个长度为 8 的段 |
@@ -302,7 +316,7 @@ Tensor memory **每个 warp 只能访问一部分**。`MMA_M = 128` 且 `.cta_gr
 - 转成 BF16，再按 16 字节写回 global memory（这次写回是未合并的，uncoalesced）
 - Tensor memory 地址：高 16 位是行，低 16 位是列
 
-`tcgen05.ld` 之前要有 `tcgen05.fence::after_thread_sync`，之后要有 `tcgen05.wait::ld`，用来保证和前面 MMA 的执行顺序。全部线程读完后调用 `__syncthreads()`，再执行 `dealloc`。
+`tcgen05.ld` 之前的 `tcgen05.fence::after_thread_sync` 用来和前面的 `mma` 排好序。MMA 本身在主循环末尾已经用 `commit` 和 `mbarrier_wait` 等过了。`tcgen05.wait::ld` 等的是**这次 `ld`**：它返回之后，寄存器里才是这次读出的值，才能 store。全部线程读完后调用 `__syncthreads()`，再执行 `dealloc`。
 
 另外两点：
 
@@ -326,7 +340,7 @@ Tensor memory **每个 warp 只能访问一部分**。`MMA_M = 128` 且 `.cta_gr
 ## 3.8 读完应该能回答的问题
 
 1. `tcgen05.mma` 从 shared memory 读 A/B，把累加器写到 Tensor memory，由 1 个线程发出。
-2. Tensor memory 要自己 alloc / dealloc，按列分配，必须由至少 1 个完整 warp 发出这两条指令。
+2. Tensor memory 要自己 alloc / dealloc，按列分配。这两条指令必须由恰好一个 warp 发出，32 个 lane 都要参加。
 3. 同一份 `mbarrier` 既用于等待 TMA，也用于等待 MMA，靠 phase 翻转区分这两轮同步。
 4. 硬件的隐含单位是连续的 `8×16B`。仍按普通的 `[BLOCK_M, BLOCK_K]` 行主序去填写 LBO / SBO 会算错。
 5. 改对之后：`LBO = height * 16`，`SBO = 128`。一次 MMA 使用两个 16B 切片。

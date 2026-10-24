@@ -30,7 +30,7 @@ else if (warp_id == 1 && elect_sync()) {
 
 `if` 在循环外面。被选中的那个线程从头到尾只做一件事，循环内部不再判断 `warp_id`。
 
-block 里一共 4 个 warp（128 个线程）。主循环期间 warp 2 和 warp 3 不发 TMA，也不发 MMA。它们要留到 epilogue：`BLOCK_M = 128`，每个线程写出一行，正好用满 128 个线程。
+block 里一共 4 个 warp（128 个线程）。主循环里 warp 2 和 warp 3 不发指令，到 epilogue 才参加写回：`BLOCK_M = 128`，每个线程写出一行，正好用满 128 个线程。
 
 ## 6.2 MMA 可以连续发出
 
@@ -42,7 +42,7 @@ Blackwell 和 Hopper 上，Tensor Core 相对程序员的线程是异步的。MM
 
 *4-stage pipelining in Ampere (top) and Blackwell with warp specialization (bottom).*
 
-图的上半是 Ampere 风格，也就是 v3：同一批线程发完 MMA 就等它结束，MMA 的方框首尾相接。下半是这一节：TMA warp 和 MMA warp 各走各的，多条 MMA 可以同时在飞。
+图的上半是 Ampere 风格，也就是 v3：同一批线程发完 MMA 就等它结束，MMA 的方框首尾相接。下半是这一节：TMA warp 和 MMA warp 各走各的，最多 N 个 stage 的 MMA 可以重叠。
 
 ## 6.3 每个 stage 两套 mbarrier
 
@@ -61,7 +61,7 @@ const int mainloop_mbar_addr = mma_mbar_addr + NUM_STAGES * 8;
 | `mma_mbar[stage]` | `NUM_STAGES` | TMA warp | MMA warp 对该 stage 做 `tcgen05.commit` | 1 |
 | `mainloop_mbar` | 1 | epilogue 里的全部线程 | MMA warp 在 K 循环结束后再 commit 一次 | 1 |
 
-到达计数都是 1，因为每一侧真正发指令的只有 1 个线程。初始化之后同样要有 `fence.mbarrier_init.release.cluster`，异步代理才看得见这些 barrier。
+到达计数都是 1，因为每一侧真正发指令的只有 1 个线程。初始化之后同样要有 `fence.mbarrier_init.release.cluster`，async proxy 才看得见这些 barrier。
 
 `compute()` 里对一个 `iter_k` 会发出多条 `tcgen05.mma`（K 方向每 32 字节一条）。这些指令发完后，只对**这个 stage** commit 一次。MMA warp 不等这条 commit 返回，就进入下一个 `iter_k`。
 
@@ -79,7 +79,7 @@ mbarrier_wait(mma_mbar_addr + stage_id * 8, phase ^ 1);
 mbarrier_wait(tma_mbar_addr + stage_id * 8, phase);
 ```
 
-开头 buffer 是空的，可以直接写。TMA 第一次等的是 `0 ^ 1 = 1`。`mma_mbar` 还停在 parity 0，这次等待立刻返回，TMA 开始拷贝。
+开头 buffer 是空的，可以直接写。TMA 第一次等的是 `0 ^ 1 = 1`。`mma_mbar` 当前 phase 是 0，`try_wait(1)` 等的不是正在进行的那一轮，所以直接成功，TMA 开始拷贝。这和「等一个还没开始的 parity 会自旋」不是同一条规则。
 
 如果 TMA 也去等 parity 0，就会死锁：
 
@@ -126,12 +126,14 @@ __syncthreads();
 mbarrier_wait(mainloop_mbar_addr, 0);  // 初值就是 parity 0，整次 kernel 只等这一轮
 ```
 
-`tcgen05.commit` 把前面已经发出的 MMA 排进这个 barrier。`mbarrier_wait` 返回时，主循环里的 MMA 都已经写完累加器，后面的 `tcgen05.ld` 才能读。
+`tcgen05.commit` 跟踪还没写完累加器的 MMA（至少包括最后一轮仍未完成的那些），arrive 一次 `mainloop_mbar`。最后一次 `compute()` 已经对 `mma_mbar[stage]` commit 过；若 commit 只认「自从上次 commit 之后新发的」，这次会立刻返回，epilogue 会抢跑。`mbarrier_wait` 返回时，主循环里的 MMA 都已经写完累加器，后面的 `tcgen05.ld` 才能读。
 
 `__syncthreads()` 可以去掉，正确性靠后面的 `mbarrier_wait`。作者留下它，是出于两个猜测，他自己没有再核实：
 
 - warp 2、warp 3 以及没被 `elect_sync()` 选中的线程，不必在最后一条 MMA 还没发出时就去空转这个 barrier。
 - 没被选中的线程在 C++ 里会跳过循环、继续往下执行。先汇合一次，可以避免同一个 warp 里有的线程还在发指令、有的线程已经去读结果。nvcc 或 ptxas 也可能已经处理了这件事。
+
+同一 warp 通常在 `if` 结束处汇合，没选中的 lane 一般会等到被选中的线程跑完循环，不会自己先去做 `ld`。`__syncthreads()` 更主要是拦住 warp 2、3 和已经跑完的 TMA warp。这一点作者也没有再核实。
 
 epilogue 本身没有改：每个线程仍然直接向 global memory 写 16 字节，访存没有合并。这一节的改动都在主循环。
 
@@ -142,10 +144,13 @@ epilogue 本身没有改：每个线程仍然直接向 global memory 写 16 字�
 | 项 | v3 | v4 |
 |---|---|---|
 | 主循环 | 所有线程走同一个循环 | warp 0 只 load，warp 1 只 compute |
+| 循环结构 | 预取 + 主循环 + 收尾 | 两个 warp 各写一个 `0 … num_iters` 的循环，不再需要预取和收尾 |
 | 循环里的 `if (warp_id)` | 每轮都判断 | 判断在循环外 |
 | MMA 完成通知 | 1 个 mbarrier，每轮末尾等待 | 每个 stage 1 个，TMA warp 在复用该 stage 时才等 |
-| MMA 与 MMA | 串行 | 最多 `NUM_STAGES` 条同时在飞 |
+| MMA 与 MMA | 串行 | 最多 `NUM_STAGES` 个 stage 的 MMA 可以重叠 |
 | 启动参数 | `BLOCK_N=256, BLOCK_K=128, NUM_STAGES=2` | `BLOCK_N=128, BLOCK_K=64, NUM_STAGES=7` |
+
+v4 能丢掉三段循环，是因为 TMA 和 MMA 已经分开跑。`load()` 一进来先等 `mma_mbar[stage]`，buffer 空着时 `wait(phase ^ 1)` 立刻返回，自然把前 N 个 stage 填满；绕回同一 stage 时再等 MMA。TMA 先跑完，MMA 自己把剩下的算完，也不用单独收尾。默认配置下一次 `compute()` 里是 4 条 `tcgen05.mma`（`BLOCK_K=64`，每条 32 字节），表里的 7 指的是 7 个 K tile，不是 7 条 PTX。
 
 7 个 stage 放得下，是因为 tile 缩小了。按 [5.9](5_pipelining.md) 的算法：`BLOCK_M=128`、`BLOCK_N=128`、`BLOCK_K=64` 时，每个 stage 32 KiB，7 个 stage 是 224 KiB，接近 sm_100 上约 227 KiB 的动态 shared memory 上限。
 
@@ -176,6 +181,6 @@ epilogue 本身没有改：每个线程仍然直接向 global memory 写 16 字�
 3. 为什么 MMA 也要 `NUM_STAGES` 个 mbarrier？因为要单独等「某一个 stage」，而不是「上一条 MMA」。
 4. 开头 TMA 为什么等 `phase ^ 1`？buffer 一开始是空的。若等 parity 0，TMA 和 MMA 会互相等待。
 5. `__syncthreads()` 为什么等不到 MMA 结束？它只等线程执行到这里。MMA 算完要靠 `tcgen05.commit` 和 `mainloop_mbar`。
-6. v4 的 1208.83 TFLOPS 怎么来的？相对 v3 约 +29%，约是 CuBLAS 的 80%。tile 从 `(256, 128)` 改成了 `(128, 64)`，stage 从 2 改成了 7。
+6. v4 的 1208.83 TFLOPS 怎么来的？相对 v3 约 +29%，约是 CuBLAS 的 80%。`BLOCK_N` / `BLOCK_K` 从 `(256, 128)` 改成了 `(128, 64)`，stage 从 2 改成了 7。
 
 **一句话：TMA 和 MMA 分给两个 warp，各跑各的 K 循环；每个 stage 一套 TMA barrier、一套 MMA barrier。MMA 可以连续发出，TMA 只在该 stage 的 MMA 用完 buffer 之后才覆盖它。epilogue 前再用一次 commit，等主循环里的 MMA 全部写完。**

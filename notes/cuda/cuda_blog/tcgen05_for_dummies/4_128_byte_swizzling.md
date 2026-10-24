@@ -10,7 +10,7 @@
 
 Swizzling 用来避免 shared memory 的 bank conflict：当访问按某种模式进行时，把数据分散到 32 个 bank 上。常见做法是用行号和列号做 XOR，使同一行内各列元素的存放位置不同。
 
-作者做过一个 [Bank Conflict Visualizer](https://gau-nernst.github.io/bank-conflict/)。默认展示的是 BF16 下 `ldmatrix` 读取 `8×16B` 的模式，这种模式会有 bank conflict。
+作者做过一个 [Bank Conflict Visualizer](https://gau-nernst.github.io/bank-conflict/)。默认展示的是 BF16 下 `ldmatrix` 读取 `8×16B` 的模式。可视化默认通常是普通行主序（一行跨过整个 K），8 行 × 16B 并不连续，这种模式会有 bank conflict。v1 已经改成每个 `8×16B` 连续，那是另一回事，见 4.6。
 
 ## 4.2 TMA 里的 swizzle
 
@@ -30,7 +30,7 @@ TMA 的 swizzle 以 **16 字节** 为粒度。`CU_TENSOR_MAP_SWIZZLE_128B` 表�
 - 颜色按原来的 `n` 上色：同一列逻辑数据颜色相近，重排后颜色会左右移动。
 - 格子里写的 `1,3` 表示：现在坐在这个位置上的，是原来第 1 行、第 3 个 16 字节单元。
 
-右边的公式是：逻辑位置 `(m, n)` 的数据，放到物理位置 `(m, n XOR 某数)`。行号不变，只在行内左右对调。
+右边的公式是：逻辑位置 `(m, n)` 的数据，放到物理位置 `(m, n XOR 某数)`。行号不变，只在行内左右对调。下面的 XOR 和取余只为读懂图，代码里不会出现。
 
 `^` 就是 C/C++/Python 里的按位异或，和 XOR 是同一个运算。它对两个整数的每一个二进制位单独比较：**相同得 0，不同得 1**。
 
@@ -73,8 +73,6 @@ TMA 的 swizzle 以 **16 字节** 为粒度。`CU_TENSOR_MAP_SWIZZLE_128B` 表�
 | 64B | `[m,n] → [m, n^(m%4)]` | `m%4`（0–3） | 每 4 个单元一组内重排 |
 | 128B | `[m,n] → [m, n^(m%8)]` | `m%8`（0–7） | 整行 8 个单元一起重排 |
 
-`m%2` / `m%4` / `m%8` 决定 XOR 右边那个数有几种可能。模式越宽，余数种类越多，一行里参与对调的单元也越多。
-
 以 32B、第 1 行为例。只看这一行的 8 个格子，从左到右是物理位置 0 到 7。格子里写的 `1,3` 表示「第 1 行、原来第 3 号的那 16 字节」。
 
 没有 swizzle 时，数据和位置一一对应：
@@ -91,7 +89,7 @@ TMA 的 swizzle 以 **16 字节** 为粒度。`CU_TENSOR_MAP_SWIZZLE_128B` 表�
 格子里是:  1,1   1,0   1,3   1,2   1,5   1,4   1,7   1,6
 ```
 
-原来在位置 0 的 `1,0`，现在到了位置 1；原来在位置 1 的 `1,1`，现在到了位置 0。其它三对同样。图上 32B 那一张的第 1 行，从左到右读出来就是第二张表。
+原来在位置 0 的 `1,0`，现在到了位置 1；原来在位置 1 的 `1,1`，现在到了位置 0。其它三对同样。图上 32B 那一张的第 1 行，从左到右读出来就是上面换完之后那一行。
 
 为什么是这两两对调：第 1 行 `m%2=1`，公式是新列号 = 旧列号 `^ 1`。
 
@@ -103,18 +101,15 @@ TMA 的 swizzle 以 **16 字节** 为粒度。`CU_TENSOR_MAP_SWIZZLE_128B` 表�
 
 64B、128B 只是一组里的格子更多：64B 每 4 格一组重排，128B 整行 8 格一起重排。NONE 是对照，8 格都不动。
 
-这四张图没有画出来的两点：
+这四张图画的是 16 字节单元的重排，不是 MMA 怎样按 LBO / SBO 跳转。软件仍然只设置 `CU_TENSOR_MAP_SWIZZLE_128B`，不用自己写 XOR。
 
-1. 这是 16 字节单元的重排，不是 MMA 怎样按 LBO / SBO 跳转。软件仍然只设置 `CU_TENSOR_MAP_SWIZZLE_128B`，不用自己写 XOR。
-2. 重排画对了，但和 Tensor Map 里的逻辑 box 不完全是同一套坐标。文档要求最快维正好是 32/64/128 字节；用来加 1 的「行号」不论哪种模式，都是每 128 字节才加 1。所以后面还有一张 shared memory 物理 2D tile 图。
-
-这张图画出了数据如何被重排，但和 Tensor Map 里编码的逻辑形状并不完全一致。[CUDA 文档](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#table-swizzle-pattern-properties-and-requirements)要求：使用 32B / 64B / 128B swizzle 时，shared memory box 的最快维分别至多是 32 / 64 / 128 字节；实际使用时应取成正好这么宽。另一方面，用来做 swizzle 的「行号」不论哪种模式，都是每 128 字节才加 1（覆盖全部 32 个 bank）。按物理上的 2D tile 画出来，如下图：
+这四张图画对了重排，但和 Tensor Map 里编码的逻辑形状并不完全一致。[CUDA 文档](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#table-swizzle-pattern-properties-and-requirements)要求：使用 32B / 64B / 128B swizzle 时，shared memory box 的最快维分别至多是 32 / 64 / 128 字节。文档写的是上限；这份实现取满，才和 swizzle 宽度对齐。另一方面，用来做 swizzle 的「行号」不论哪种模式，都是每 128 字节才加 1（覆盖全部 32 个 bank）。按物理上的 2D tile 画出来，如下图：
 
 ![Swizzling patterns in shared memory](https://gau-nernst.github.io/tcgen05/tma_swizzle_smem.webp)
 
 *Shared memory physical layout with various swizzling modes.*
 
-要核对该使用哪种排列，可以：启用 swizzle 做 TMA load，再禁用 swizzle 做 TMA store，然后检查写回结果。作者没有把这段验证代码放进正文。
+要核对此处用的是哪种排列，可以：启用 swizzle 做 TMA load，再禁用 swizzle 做 TMA store，然后检查写回结果。作者没有把这段验证代码放进正文。
 
 ## 4.3 `tcgen05.mma` 怎样读 swizzle 过的 shared memory
 
@@ -140,7 +135,7 @@ shared memory descriptor 的 [bit 61–63](https://docs.nvidia.com/cuda/parallel
 
 *My understanding of the required shared memory layout for tcgen05 when swizzling is used. Both before and after swizzling are shown for ease of visualization.*
 
-图中没有画出 128B 模式，因为格子过多。规则相同，只是连续块更宽。这也符合 TMA 的限制：要使用 `SWIZZLE_128B`，TMA 的最快维必须是 128 字节。
+图中没有画出 128B 模式，因为格子过多。规则相同，只是连续块更宽。这也符合 TMA 的限制：文档把最快维写成至多 128 字节，这份实现取满，才能用 `SWIZZLE_128B`。
 
 ## 4.4 代码改动
 
@@ -173,7 +168,7 @@ v1 的最快维是 8 个 BF16 = 16 字节。现在改成 64 个 BF16 = 128 字�
 
 ### 4.4.2 发出 TMA：按 128 字节切片计数
 
-布局已经编进 Tensor Map，kernel 里只改偏移和循环次数。2D 时每次拷贝一块 `[BLOCK_M, 128B]`；3D 时 K 坐标从 `off_k / 8` 改成 `off_k / 64`。
+布局已经编进 Tensor Map，kernel 里只改偏移和循环次数。2D 时每次拷贝一块 `[BLOCK_M, 128B]`。这里的 `64` 是 64 个 BF16 元素（= 128 字节），和 Tensor Map 的最快维一致；`BLOCK_M * 128` 和 stride `128` 才是字节。3D 时 K 坐标从 `off_k / 8` 改成 `off_k / 64`。
 
 ```diff
 - tma_3d_gmem2smem(..., 0, off_m, off_k / 8, ...);
@@ -206,18 +201,18 @@ auto make_desc = [](int addr) -> uint64_t {
 
 作者只填**第 0 行**上这块 tile 的起点。第 0 行 `m%8=0`，XOR 0，格子还按列号顺序排着。下一小块在 K 上前进 32 字节，第 0 行的起点就加 32。图上的 “1st address” 是第一块的第 0 行起点，“2nd address” 是下一块的第 0 行起点。bit 61–63 已经写成 128B swizzle，其余行由硬件按同一套约定去读。作者对过结果，这样填是对的。
 
-循环因此变成两层：一条 MMA 只消耗 K 方向 32 字节，swizzle 的连续块是 128 字节，`BLOCK_K` 里又有好几块。外层每次推进一块 `[BLOCK_M, 128B]`，内层在这 128 字节里每次加 32 字节。加的是第 0 行上的普通偏移，代码里仍然没有手写 XOR。
+循环因此变成两层。源码注释里的 `(BLOCK_M, 64)` tile 就是这块 64 个 BF16 = 128 字节。外层按 64 个元素推进，`BLOCK_K / 64` 是块数；内层 `64 / MMA_K = 4` 次，每次加 32 字节，正好填满一块 128 字节。循环里的 `64` 都是元素，`128` 和 `32` 都是字节。加的是第 0 行上的普通偏移，代码里仍然没有手写 XOR。
 
 ```cpp
 tcgen05_mma_f16(taddr, make_desc(A_smem), make_desc(B_smem), i_desc, iter_k);
-for (int k2 = 1; k2 < 64 / MMA_K; k2++) {
-  tcgen05_mma_f16(taddr, make_desc(A_smem + k2 * 32), make_desc(B_smem + k2 * 32), i_desc, 1);
+for (int k2 = 1; k2 < 64 / MMA_K; k2++) {  // 64 = BF16 元素，MMA_K = 16 个元素
+  tcgen05_mma_f16(taddr, make_desc(A_smem + k2 * 32), make_desc(B_smem + k2 * 32), i_desc, 1);  // 32 = 字节
 }
-for (int k1 = 1; k1 < BLOCK_K / 64; k1++)
+for (int k1 = 1; k1 < BLOCK_K / 64; k1++)  // 64 = 元素
   for (int k2 = 0; k2 < 64 / MMA_K; k2++) {
     tcgen05_mma_f16(
       taddr,
-      make_desc(A_smem + k1 * BLOCK_M * 128 + k2 * 32),
+      make_desc(A_smem + k1 * BLOCK_M * 128 + k2 * 32),  // 128、32 = 字节
       make_desc(B_smem + k1 * BLOCK_N * 128 + k2 * 32),
       i_desc, 1);
   }
@@ -243,15 +238,15 @@ for (int k1 = 1; k1 < BLOCK_K / 64; k1++)
 
 **不必在软件里自己计算 swizzle。** 代码里没有手写 XOR。只做了两件事：在 Tensor Map 里设置 `CU_TENSOR_MAP_SWIZZLE_128B`，把 descriptor 的 bit 61–63 设为 2。只要 TMA 和 `tcgen05.mma` 使用同一套约定，即使硬件上的具体排列有变化，这段代码仍然正确。作者认为 128B swizzle 更接近「必须使用 128 字节宽的 tile」：要把这么宽的块交给 `tcgen05.mma`，就必须启用 128B swizzle。
 
-**加速不一定来自消除 bank conflict。** v1 里每个 `8×16B` 已经连续 128 字节，正好覆盖 32 个 bank。如果假定一次读取一个 `8×16B`，v1 也不应出现 bank conflict。这只是假设 `tcgen05.mma` 的访问和 `ldmatrix.x4` 一样；PTX 没有保证，也没有 ncu 数据（Modal 不提供 ncu）。另一个可能是：TMA 最快维更宽时，global memory 加载更快。v1 和 v2 的 3D TMA 整体形状都是 `[BLOCK_M, BLOCK_K]`，只有最快维不同，v2 却快很多，说明 TMA 在某些访问模式下效率更高。
+**加速不一定来自消除 bank conflict。** 4.1 可视化默认是普通行主序，8 行 × 16B 并不连续，会撞 bank；v1 已经改成每个 `8×16B` 连续，正好覆盖 32 个 bank。如果假定一次读取一个 `8×16B`，v1 也不应出现 bank conflict。这只是假设 `tcgen05.mma` 的访问和 `ldmatrix.x4` 一样；PTX 没有保证，也没有 ncu 数据（Modal 不提供 ncu）。作者倾向的另一种解释是：TMA 最快维更宽时，global memory 加载更快。v1 和 v2 的 3D TMA 整体形状都是 `[BLOCK_M, BLOCK_K]`，只有最快维不同，v2 却快很多。这个对比有说服力，但仍是猜测，没有 profiler 证据。
 
 ## 4.7 读完应能回答的问题
 
 1. 这一节把连续单位从 `8×16B` 换成 `8×128B`，并启用 `SWIZZLE_128B`。
-2. TMA swizzle 以 16 字节为单元，按行号重排；最快维必须等于 swizzle 宽度。
+2. TMA swizzle 以 16 字节为单元，按行号重排。文档把最快维写成至多 32/64/128 字节，这份实现取满。
 3. Descriptor 的 bit 61–63 告诉 MMA 使用哪种 swizzle；启用 128B 后只填 SBO=`8×128`，不再填 LBO。
-4. 选择地址时，先按 128 字节大块推进，再在块内每 32 字节做一次 MMA。
+4. 选择地址时，先按 128 字节大块推进，再在块内每 32 字节做一次 MMA。循环里的 `64` 是 BF16 元素，`128` / `32` 是字节。
 5. 软件不用自己做 XOR，只要 TMA 和 MMA 的约定一致即可。
-6. v2 约 690 TFLOPS，是 v1 的 2.7 倍、CuBLAS 的 46%。加速更可能来自更宽的 TMA，而不是消除 bank conflict。
+6. v2 约 690 TFLOPS，是 v1 的 2.7 倍、CuBLAS 的 46%。作者倾向加速来自更宽的 TMA，而不是消除 bank conflict；没有 profiler 证据。
 
 一句话：**把 TMA 最快维加宽到 128 字节，并让 MMA 按同一套 128B swizzle 去读；连续单位变成 `8×128B`，相对 CuBLAS 的比例从约 17% 提高到约 46%。**

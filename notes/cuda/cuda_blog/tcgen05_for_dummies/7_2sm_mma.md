@@ -6,7 +6,7 @@
 >
 > 代码：[matmul_v5.cu](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b/02e_matmul_sm100/matmul_v5.cu)
 
-v4 在一个 threadblock 里把 TMA 和 MMA 拆开，成绩是 1208.83 TFLOPS。这一节再把**两个 threadblock** 配成一对，让它们的 Tensor Core 合算一块更大的 MMA。CTA 就是 threadblock。PTX 里，一对中的另一个叫 **Peer CTA**。
+v4 在一个 threadblock 里把 TMA 和 MMA 拆开，成绩是 1208.83 TFLOPS。这一节再把**两个 threadblock** 配成一对，让它们的 Tensor Core 一起算一块更大的 MMA。CTA 就是 threadblock。PTX 里，一对中的另一个叫 **Peer CTA**。
 
 v5 的启动参数是 `BLOCK_N=256`、`BLOCK_K=64`、`CTA_GROUP=2`、`NUM_STAGES=7`。`BLOCK_M` 仍是 128。成绩 1302.29 TFLOPS，比 v4 高约 8%，约是 CuBLAS 的 86%。
 
@@ -20,9 +20,9 @@ v5 的启动参数是 `BLOCK_N=256`、`BLOCK_K=64`、`CTA_GROUP=2`、`NUM_STAGES
 
 | 图上的块 | 怎么切 | 谁保存 |
 |---|---|---|
-| A0、A1 | 沿 M 横着切。每块高 `BM`，两块合起来 `MMA_M = BM × 2` | CTA0 存 A0，CTA1 存 A1 |
-| B0、B1 | 沿 N 竖着切。每块宽 `BN / 2`，两块合起来 `MMA_N = BN` | CTA0 存 B0，CTA1 存 B1 |
-| C0、C1 | 沿 M 横着切，和 A 对齐。每块的宽度是整段 `BN` | CTA0 写出 C0，CTA1 写出 C1 |
+| A0、A1 | 沿 M 分成上下两块。每块高 `BM`，两块合起来 `MMA_M = BM × 2` | CTA0 存 A0，CTA1 存 A1 |
+| B0、B1 | 沿 N 分成左右两块。每块宽 `BN / 2`，两块合起来 `MMA_N = BN` | CTA0 存 B0，CTA1 存 B1 |
+| C0、C1 | 沿 M 分成上下两块，和 A 对齐。每块的宽度是整段 `BN` | CTA0 写出 C0，CTA1 写出 C1 |
 
 B 旁边的 `BK = 32B` 只画了 K 方向的一小步。bf16 下 32 字节是 16 个元素，正好一条 `tcgen05.mma` 的 K。kernel 里的 `BLOCK_K = 64` 个元素要走多步，图上没有把它们叠开。
 
@@ -33,7 +33,7 @@ B 旁边的 `BK = 32B` 只画了 K 方向的一小步。bf16 下 32 字节是 16
 
 CTA0 手里已有 A0 和 B0，算 C0 的右半需要 B1。CTA1 手里已有 A1 和 B1，算 C1 的左半需要 B0。
 
-这两次跨 CTA 读取不是线程自己发 load。每个 CTA 用 TMA 把半块 B 写进**自己的** shared memory，A、B 在两个 CTA 上放在相同偏移。只有 CTA0 发一条 `tcgen05.mma.cta_group::2`，descriptor 里只填 CTA0 本地的 A 地址和 B 地址。硬件按这个偏移，到 CTA1 的 shared memory 取另一半。CTA1 不发 MMA，也不写对方的地址。具体指令在 7.6。
+这两次跨 CTA 读取不是线程自己发 load。每个 CTA 用 TMA 把半块 B 写进**自己的** shared memory，A、B 在两个 CTA 上放在相同偏移。只有 CTA0 发 `.cta_group::2` 的 MMA，descriptor 里只填 CTA0 本地的 A 地址和 B 地址。硬件按这个偏移，到 CTA1 的 shared memory 取另一半。CTA1 不发 MMA，也不写对方的地址。K 循环里仍是每 32 字节一条 `tcgen05.mma`。具体指令在 7.6。
 
 套上 v5 的数：`BM = 128` 行，`BN = 256` 列。A0、A1 各 128 行；B0、B1 各 128 列；C0、C1 各是 128 行 × 256 列。
 
@@ -45,28 +45,22 @@ CTA0 手里已有 A0 和 B0，算 C0 的右半需要 B1。CTA1 手里已有 A1 �
 | `BLOCK_M` | 128 | 128 |
 | `MMA_M` | 128（上限也是 128） | 256（上限 256）。每个 CTA 仍负责 128 行 |
 | `BLOCK_N` / `MMA_N` | 128（`MMA_N` 上限是 256） | 256（上限仍是 256） |
-| 每个 CTA 的 A | `(128, 64)`，整块 | `(128, 64)`，沿 M 各拿 128 行 |
-| 每个 CTA 的 B | `(128, 64)`，整块放进 shared memory | `(128, 64)`，只放 `BLOCK_N` 的一半 |
-| 每个 CTA 写出的 C | `(128, 128)` | `(128, 256)` |
+| 每个 CTA 的 A | `(128, 64)`，整块 | `(128, 64)`，沿 M 各拿 128 行。两个 CTA 合起来 `(256, 64)` |
+| 每个 CTA 的 B | `(128, 64)`，整块放进 shared memory | `(128, 64)`，只放 `BLOCK_N` 的一半。两个 CTA 合起来 `(256, 64)` |
+| 每个 CTA 写出的 C | `(128, 128)` | `(128, 256)`。两个 CTA 合起来 `(256, 256)` |
 | 一次 MMA 的输出 | `(128, 128)` | 一对 CTA 合起来 `(256, 256)` |
 
-按 v5 的形状，一对 CTA 合在一起是一块 `(MMA_M, MMA_N) = (256, 256)` 的输出。表里的 `bid` 是 `blockIdx.x`。每个 block 负责输出矩阵的一块：`bid_m` 是这块在 M 方向的第几块，行起点是 `off_m = bid_m * 128`；`bid_n` 是在 N 方向的第几块。`cta_rank` 是这个 block 在一对里的编号，0 或 1。`bid_m` 和 `cta_rank` 怎么算，见 7.2。
+按 v5 的形状，一对 CTA 合在一起是一块 `(MMA_M, MMA_N) = (256, 256)` 的输出。A 沿 M 切开，B 沿 N 切开，C 沿 M 切开。每个 CTA 写出的列数仍是完整的 `BLOCK_N`。A 的行范围由各自的 `bid_m` 决定，B 的列起点再加 `cta_rank * 128`，算法见 7.2。
 
-| 矩阵 | 每个 CTA 放进自己的 shared memory / Tensor memory | 两个 CTA 合起来 |
-|---|---|---|
-| A | `(BLOCK_M, BLOCK_K) = (128, 64)`，行范围由各自的 `bid_m` 决定 | `(256, 64)` |
-| B | `(BLOCK_N/2, BLOCK_K) = (128, 64)`，列起点再加 `cta_rank * 128` | `(256, 64)` |
-| C | 每个 CTA 写出 `(128, 256)`，行范围仍是自己的 `bid_m` | `(256, 256)` |
-
-A 沿 M 切开，B 沿 N 切开，C 沿 M 切开。每个 CTA 写出的列数仍是完整的 `BLOCK_N`。
-
-这张图不在 PTX 文档里。作者说同一套数据划分可以在 [Modular 的 Blackwell 系列](https://www.modular.com/blog/matrix-multiplication-on-nvidias-blackwell-part-3-the-optimizations-behind-85-of-sota-performance) 和 [Colfax 的 cluster 教程](https://research.colfax-intl.com/cutlass-tutorial-gemm-with-thread-block-clusters-on-nvidia-blackwell-gpus/) 里看到。作者自己的猜测是：算 C0 只需要 A0，算 C1 只需要 A1；B 则要从本 CTA 读一半，再从 Peer CTA 的 shared memory 读另一半。这和上面的乘法一致。代码能确认的是下一节的地址规则。
+这张图不在 PTX 文档里。作者说同一套数据划分可以在 [Modular 的 Blackwell 系列](https://www.modular.com/blog/matrix-multiplication-on-nvidias-blackwell-part-3-the-optimizations-behind-85-of-sota-performance) 和 [Colfax 的 cluster 教程](https://research.colfax-intl.com/cutlass-tutorial-gemm-with-thread-block-clusters-on-nvidia-blackwell-gpus/) 里看到。作者自己的猜测是：算 C0 只需要 A0，算 C1 只需要 A1；B 则要从本 CTA 读一半，再从 Peer CTA 的 shared memory 读另一半。这和上面的乘法一致。descriptor 只填本地地址、硬件按同一偏移去对侧取数，见 7.5 和 7.6。
 
 ## 7.2 让硬件配成的那一对，正好是图上的 A0/A1、B0/B1
 
 这一节只回答一个问题：图上的 CTA0、CTA1 在启动 kernel 时是哪两个 block，它们各自算矩阵的哪一块。
 
-硬件不会按 `bid_m`（M 方向的块号）去配对。`__cluster_dims__(2, 1, 1)` 只把**相邻的两个 block**（`blockIdx` 为 0 和 1、2 和 3、……）配成一对。所以块编号必须改成：这两个相邻 block 落在相邻两行 M、同一列 N 上。配对之后，每个 block 再用 `%cluster_ctarank` 知道自己是 0 还是 1，从而决定 B 从哪一列开始装。A 的行号不用这个 0/1，因为两个 block 的 `bid_m` 已经差 1。
+`bid` 是 `blockIdx.x`。`bid_m` 是这块输出在 M 方向的第几块，行起点是 `off_m = bid_m * 128`；`bid_n` 是在 N 方向的第几块。`cta_rank` 是这个 block 在一对里的编号，0 或 1。
+
+硬件不会按 `bid_m` 去配对。`__cluster_dims__(2, 1, 1)` 只把**相邻的两个 block**（`blockIdx` 为 0 和 1、2 和 3、……）配成一对。所以块编号必须改成：这两个相邻 block 落在相邻两块 M、同一块 N 上。配对之后，每个 block 再用 `%cluster_ctarank` 知道自己是 0 还是 1，从而决定 B 从哪一列开始装。A 的行范围不用这个 0/1，因为两个 block 的 `bid_m` 已经差 1。
 
 两个 SM 要一起算，kernel 得用 [threadblock cluster](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#thread-block-clusters) 启动。v5 的 cluster 形状是 `(2, 1, 1)`。
 
@@ -86,7 +80,7 @@ v4 没有 cluster，用不到这个寄存器。v4 的块编号来自 `blockIdx`�
 
 作者的经验是：2-CTA 时硬件把相邻两个 block 配成一对，所以 `blockIdx.x % 2` 往往等于 `%cluster_ctarank`。v5 没有用这个余数，而是读 `%cluster_ctarank`。cluster 可以更大，这里只用 2，因为 2-SM MMA 只要两个 CTA。
 
-输出块的编号也要改。一对 CTA 必须落在**相邻的两行 M、同一列 N** 上，`.cta_group::2` 才和上面的数据划分一致。
+输出块的编号也要改。一对 CTA 必须落在**相邻两块 M、同一块 N** 上（每块 M 是 128 行，不是矩阵的第 0、1 行），`.cta_group::2` 才和上面的数据划分一致。
 
 ```cpp
 constexpr int GROUP_M = 2;
@@ -103,7 +97,7 @@ const int bid_n = (bid / GROUP_M) % grid_n;
 | 2 | 0 | 1 |
 | 3 | 1 | 1 |
 
-`bid` 0 和 1 算的是 M 方向第 0、1 块、N 方向第 0 块。下标差 1 的两个 block 正好是一个 cluster。作者注明这不是唯一的排法，只是和 `.cta_group::2` 沿 M 配对的这一种。
+`bid` 0 和 1 算的是 M 方向第 0、1 块、N 方向第 0 块。相邻两个 `bid` 正好是一个 cluster。作者注明这不是唯一的排法，只是和 `.cta_group::2` 沿 M 配对的这一种。
 
 B 的全局列号在 cluster 内部再错开半块：
 
@@ -141,7 +135,9 @@ asm volatile("mbarrier.arrive.expect_tx.release.cta.shared::cluster.b64 _, [%0],
 
 `.shared::cta` 改成 `.shared::cluster`，这条 arrive 可以作用到 cluster 里另一个 CTA 的 shared memory。`0xFEFFFFFF` 是作者从 CUTLASS 抄来的掩码，用来得到 CTA0 上的那个 barrier。按文档，跨 CTA 映射地址应该用 [`mapa`](https://docs.nvidia.com/cuda/parallel-thread-execution/#data-movement-and-conversion-instructions-mapa)。作者没有改用 `mapa`。
 
-TMA mbarrier 的到达计数从 1 改成 `CTA_GROUP`（这里是 2）。两个 CTA 各 arrive 一次，字节数各是自己的 `A_size + B_size`。B 的大小已经是半块：`(BLOCK_N / 2) * BLOCK_K * sizeof(nv_bfloat16)`。
+TMA 指令本身也要带 `CTA_GROUP`。源码里是 `tma_3d_g2s<CTA_GROUP>(..., mbar_addr)`。`.cta_group::2` 允许 `mbar_addr` 和拷贝目的地不在同一个 CTA 的 shared memory，这样 CTA1 的 TMA 才能把 `complete_tx` 打到 CTA0 的 barrier。只改 arrive、不改 TMA 指令不够。
+
+TMA mbarrier 的到达计数从 1 改成 `CTA_GROUP`（这里是 2）。两个 CTA 各 arrive 一次，字节数各是自己的 `A_size + B_size`。B 的大小已经是半块：`(BLOCK_N / 2) * BLOCK_K * sizeof(nv_bfloat16)`。Host 侧编码 B 的 Tensor Map 时，`boxDim` 的高度同样是 `BLOCK_N / 2`：`init_tmap_3d_128B(..., BLOCK_N / CTA_GROUP, BLOCK_K)`。
 
 每个 stage 的 shared memory 因此仍是 32 KiB：A 是 `128 * 64 * 2` 字节，半块 B 也是这么多。7 个 stage 共 224 KiB，和 v4 的预算一样。v4 的 `BLOCK_N` 是 128 且 B 是整块；v5 的 `BLOCK_N` 是 256，每个 CTA 只存一半 B。
 
@@ -177,13 +173,13 @@ v5 的 `compute()` 因此和 v4 几乎一样，只改了三处：指令模板参
 
 作者写的规则是：一个 kernel 里的 `tcgen05` 要么全是 `.cta_group::1`，要么全是 `.cta_group::2`。v5 里 `tcgen05.alloc`、`tcgen05.mma`、`tcgen05.commit`、`tcgen05.dealloc` 都带 `CTA_GROUP`。`alloc` 两个 CTA 都要执行，列数是 `BLOCK_N`（256）。
 
-epilogue 读 Tensor memory 时，行号要加上自己那一半。`<< 16` 是 tmem 地址里的行字段：
+epilogue 读 Tensor memory 用的是 PTX 的 [Layout A](https://docs.nvidia.com/cuda/parallel-thread-execution/#tcgen05-data-path-layout-a)。v1–v4 是 Layout D，行号只有 `warp_id * 32`。`.cta_group::2` 下这条 `ld` 看到的行空间是 256，不是单 CTA 的 128。所以行号要加上自己那一半：CTA0 是 0–127，CTA1 是 128–255。`<< 16` 是 tmem 地址里的行字段：
 
 ```cpp
 const int addr = taddr + ((cta_rank * 128 + warp_id * 32) << 16) + (n * 8);
 ```
 
-CTA0 读 0–127 行，CTA1 读 128–255 行。每个线程仍写出 16 字节，访存方式没有改。
+每个线程仍写出 16 字节，访存方式没有改。
 
 cluster 范围内的 `__syncthreads()` 是一对指令：`barrier.cluster.arrive.release.aligned` 和 `barrier.cluster.wait.acquire.aligned`。v5 在 mbarrier 和 Tensor memory 初始化之后用了这一对，然后才读 `tmem` 地址。释放 Tensor memory 之前，作者没有再用 cluster barrier，只在本 CTA 内做了 `__syncthreads()`。正确性检查通过了，但另一个 CTA 可能还在读这块 Tensor memory。这是一个竞态。
 
@@ -204,15 +200,15 @@ cluster 范围内的 `__syncthreads()` 是一对指令：`barrier.cluster.arrive
 1. **两个 CTA 的 shared memory 布局不一致。** multicast 和 2-SM MMA 都按同一偏移找对象。CTA1 上暂时用不到的 TMA mbarrier 也不能挪作他用。
 2. **只有一边 arrive，或者到达计数仍是 1。** TMA barrier 的计数是 2，两个 CTA 都要向 CTA0 的那个地址 arrive。少一边，CTA0 的 MMA 会一直等。
 3. **CTA1 也发 MMA。** v5 里发 MMA 的条件是 `cta_rank == 0`。两个 CTA 各发一遍，会各算各的。
-4. **`bid_m` 仍按 v4 那样先沿 N 排。** 相邻的两个 block 就不会落在同一列 N、相邻两行 M 上。
+4. **`bid_m` 仍按 v4 那样先沿 N 排。** 相邻的两个 block 就不会落在同一块 N、相邻两块 M 上。
 5. **kernel 里混用 `.cta_group::1` 和 `.cta_group::2`。** `alloc`、`mma`、`commit`、`dealloc` 要一起改。
 6. **释放 Tensor memory 之前没有和 Peer CTA 汇合。** 作者的 v5 就是这样，检查能过，竞态还在。
 
 ## 7.10 读完本节应能回答的问题
 
 1. 2-SM MMA 多了什么？两个 CTA 合成一对，`MMA_M` 从 128 变成 256。每个 CTA 的 A 仍是 128 行，B 只存 `BLOCK_N` 的一半，C 各写出自己那 128 行。
-2. cluster 怎么配对？`__cluster_dims__(2, 1, 1)`，再用 `GROUP_M = 2` 把相邻 block 排到相邻的 M、同一个 N。
-3. 谁发 MMA？只有 CTA0。两个 CTA 都发 TMA，并且都报到 CTA0 的 TMA mbarrier。
+2. cluster 怎么配对？`__cluster_dims__(2, 1, 1)`，再用 `GROUP_M = 2` 把相邻 block 排到相邻两块 M、同一块 N。
+3. 谁发 MMA？只有 CTA0 发 `.cta_group::2` 的 MMA。两个 CTA 都发 TMA，并且都报到 CTA0 的 TMA mbarrier。
 4. 为什么掩码是 `& 0xFEFFFFFF`？作者用它把 barrier 地址固定到 CTA0。文档上的指令是 `mapa`，这段代码没有用。
 5. descriptor 为什么还是只填一个本地地址？一条 MMA 只有一个 A 地址和一个 B 地址。硬件到 Peer CTA 的同一偏移去取另一半。
 6. 8% 是什么？v5 相对 v4 的实测差距。`BLOCK_N` 同时从 128 改成了 256。
