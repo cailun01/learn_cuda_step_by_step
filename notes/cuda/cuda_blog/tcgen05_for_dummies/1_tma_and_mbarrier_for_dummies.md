@@ -10,14 +10,14 @@
 
 ### 1.1.1 TMA 是什么
 
-TMA（Tensor Memory Accelerator）从 Hopper 开始存在。和 Ampere 的 `cp.async`（每线程最多 16 字节）不同，TMA 由 **1 个线程** 发出一整块 tile，不必每个线程各拷 16 字节，也几乎不占寄存器、不用自己算地址。tile 的大小受 `boxDim` 上限约束。
+TMA（Tensor Memory Accelerator）从 Hopper 开始存在。和 Ampere 的 `cp.async`（每线程最多 16 字节）不同，TMA 由 **1 个线程** 发出一整块 tile，不必每个线程各拷 16 字节，也几乎不占寄存器、不用自己算地址。一次发出的仍是有大小上限的一块，不是整张矩阵。这块有多宽、多高，在下一小节编码 Tensor Map 时规定。
 
 对应 PTX：
 
 - `cp.async.bulk`：1D
 - `cp.async.bulk.tensor`：1D–5D tile
 
-作者的心智模型（mental model）是：TMA 像一台 **独立设备**，通过 [async proxy](https://docs.nvidia.com/cuda/parallel-thread-execution/#async-proxy) 访问内存。CUDA core 读写 TMA 写过或将要读取的数据时，必须按[内存一致性模型](https://docs.nvidia.com/cuda/parallel-thread-execution/#memory-consistency-model)做同步。
+作者的心智模型（mental model）是：TMA 像一台 **独立设备**，通过 [async proxy](https://docs.nvidia.com/cuda/parallel-thread-execution/#async-proxy) 访问内存。CUDA core 读写 TMA 写过的或将要读取的数据时，必须按[内存一致性模型](https://docs.nvidia.com/cuda/parallel-thread-execution/#memory-consistency-model)做同步。
 
 ### 1.1.2 Host 侧：先编码 Tensor Map
 
@@ -104,7 +104,8 @@ init_2D_tmap(&A_tmap, A_ptr, M, K, BLOCK_M, BLOCK_K);
 
 也就是 `global_height=M`，`global_width=K`，`shared_height=BLOCK_M`，`shared_width=BLOCK_K`。
 
-```163:171:markdowns/blog/tcgen05_for_dummies.md
+```cpp
+  // 163:171:markdowns/blog/tcgen05_for_dummies.md
   uint64_t globalDim[rank] = {global_width, global_height};
 
   // global strides are in bytes.
@@ -118,7 +119,7 @@ init_2D_tmap(&A_tmap, A_ptr, M, K, BLOCK_M, BLOCK_K);
 
 代入后：
 
-```
+```cpp
 globalDim     = {K, M}                          // 图：底边 K，左边 M
 globalStrides = {K * sizeof(bf16)}              // 图：弯箭头，下一行跳 K 个 bf16
 boxDim        = {BLOCK_K, BLOCK_M}              // 图：蓝块的宽 × 高
@@ -135,7 +136,7 @@ boxDim        = {BLOCK_K, BLOCK_M}              // 图：蓝块的宽 × 高
 
 ##### 运行时只补坐标
 
-Host 编码结束后，TMA 已经知道：整张矩阵多大、一行多长、每次拷多大。还缺的是这次从哪里开始拷。
+Host 编码结束后，TMA 已经知道三件事：整张矩阵有多大、一行有多长、每次拷贝的 tile 有多大。还缺这次拷贝的起点，也就是从矩阵的哪一列、哪一行开始。
 
 kernel 里：
 
@@ -147,6 +148,24 @@ void tma_2d_gmem2smem(int dst, const void *tmap_ptr, int x, int y, int mbar_addr
               :: "r"(dst), "l"(tmap_ptr), "r"(x), "r"(y), "r"(mbar_addr) : "memory");
 }
 ```
+
+这是一层包装。真正发出的指令是 `cp.async.bulk.tensor.2d`：把 global memory 里的一块 2D tile 拷进 shared memory。`asm volatile` 后面的字符串是 PTX，`::` 后面把 C++ 参数对上 `%0` 到 `%4`。
+
+五个参数按出现顺序是：
+
+| 占位 | C++ 参数 | 作用 |
+|---|---|---|
+| `%0` | `dst` | 目的地。shared memory 地址，用 32 位寄存器传递（`"r"`） |
+| `%1` | `tmap_ptr` | 指向那张 Tensor Map 的指针，64 位（`"l"`） |
+| `%2`、`%3` | `x`、`y` | 这次 tile 的起点。花括号 `{%2, %3}` 表示它们是一组坐标 |
+| `%4` | `mbar_addr` | 这份拷贝完成后要去减字节数的那个 `mbarrier` |
+
+指令名上的几段修饰符：
+
+- `.shared::cta.global`：从 global memory 拷到本 CTA 的 shared memory。
+- `.mbarrier::complete_tx::bytes`：拷完之后，按实际字节数减少 `%4` 那个 mbarrier 的 tx-count。这里只发拷贝，不在这条指令里做 `arrive`。
+
+末尾的 `"memory"` 告诉编译器：这条指令会改内存，不要把它和前后的读写重排到一起。
 
 ```cpp
 // 调用
@@ -183,66 +202,121 @@ tensorCoords[1] = off_m   // 沿 M，蓝块左上角的纵坐标
 
 TMA 的目标 shared memory 地址要用 `__cvta_generic_to_shared` 转换，并且 shared memory 必须对齐。
 
-### 1.1.4 `mbarrier` 为什么必要
+### 1.1.4 发完 TMA，数据还没到
 
-`mbarrier` 是 shared memory 里的 64-bit 不透明对象，用来同步 TMA。它同时跟踪两个计数：
+`tid == 0` 执行完 `cp.async.bulk.tensor` 时，函数已经返回，shared memory 里的 tile 多半还没写完。TMA 在另一条执行通道上搬数据。后面的 `tcgen05.mma` 如果立刻去读这块 shared memory，读到的是上一块 tile 留下的内容。
 
-- **pending arrival**：还差几次 arrive。`init` 写入的是期望次数 expected arrival。发出 TMA 并执行 arrive 的那个线程是 producer，文章里是 `tid == 0`。只有 1 个线程会 arrive，所以 `init(..., 1)` 之后 pending arrival 从 1 开始，每 arrive 一次减 1。
-- **tx-count**：还差多少字节没有拷完。`expect_tx` 把字节数加上去。TMA 拷完时，指令里的 `complete_tx` 把字节数减下去。`arrive` 不改 tx-count。
+`__syncthreads()` 等的是线程，不是这次拷贝。CTA 里每个线程都要执行到这一行，全部执行到了，屏障才放开。放开之后，这些线程在这一行之前自己做的读写，彼此可以看见。
 
-当前 phase 完成的条件是 pending arrival == 0，并且 tx-count == 0。完成后硬件进入下一 phase：pending arrival **恢复成 `init` 时的期望值**（这里是 1），tx-count 回到 0。不用再次调用 `mbarrier.init`。
+发出 TMA 的线程在走到这里之前，只是把拷贝请求交给了 TMA 硬件。`cp.async.bulk.tensor` 提交完就返回，这个线程接着往下执行，可以和别的线程一起到达 `__syncthreads()`。往 shared memory 里写字节的是 TMA 硬件，它不执行这个线程的下一条指令，也不会停在 `__syncthreads()` 这一行。所以全体线程都到齐时，tile 可能还在写。
 
-pending arrival 如果在 phase 结束时变成 0 并保持 0，下一 phase 会在任何人 arrive 之前就完成。所以这里恢复的是期望值 1，不是把 arrival 清成 0。
+`mbarrier` 就是专门等这件事的对象。它放在 shared memory 里，占 8 字节，8 字节对齐。内部位域以后可能改，程序只通过 `mbarrier.*` 指令访问它，不能自己拆这 64 位。
+同一份对象要反复用。硬件把每一次同步叫一个 **phase**，从 0 开始编号。每个 phase 记两个数：还差几次 arrive（pending arrival），以及还差多少字节没拷完（tx-count）。两个数都变成 0，这个 phase 就结束，硬件自动进入下一个 phase，不用再调用 `mbarrier.init`。下面的表是 phase 0，也就是博客草图里的那一次 TMA 等待：A、B 两条拷贝算在同一个 phase 里。`matmul_v1.cu` 的一次 K 循环还要再等一次 MMA，那是下一个 phase，见 1.1.4.4。
 
-等待时不用数 0、1、2、3，只用 **phase parity（0/1）**。硬件在 phase 完成时翻转这一位。软件在每次等待返回之后执行 `phase ^= 1`，跟上硬件。
+#### 1.1.4.1 一个 phase 里的两个数
 
-初始化顺序也重要：
+当前 phase 同时记两个数：
 
-```cpp
-// tid==0: mbarrier.init + fence.mbarrier_init  // 让 async proxy 看见刚初始化的 mbarrier
-__syncthreads();                                // 让 CTA 内所有线程看见刚初始化的 mbarrier
-```
+- **pending arrival**：这个 phase 还差几次 arrive。`init` 把这个数写成调用时传入的次数，这里是 1，因为只有发出 TMA 的那一个线程会 arrive。其余线程只等待，不 arrive，所以这个数不是 CTA 的线程数。
+- **tx-count**：这个 phase 还差多少字节没有拷完。单位就是这次异步拷贝使用的单位；带 `complete_tx::bytes` 的 TMA 用的是字节。`init` 把它写成 0。
 
-`mbarrier_wait()` 的本质是一段 PTX 自旋：反复执行 `mbarrier.try_wait.parity`，谓词为真时才跳出循环。
+`init` 还会另外记下一个 **期望次数**，留给下一 phase 用。这里同样是 1。当前 phase 往下减的是 pending arrival；期望次数在这个 phase 里不动。
 
-`__syncthreads()` 等的是 CTA 里每个线程都到达同步点。`mbarrier` 数的是 arrive 的次数，`init` 把这个次数设成期望值。消费者只调用 `wait`，不必再 `arrive`。
+用 [matmul_v1b](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b/02e_matmul_sm100/matmul_v1.cu) 的尺寸走一遍。`BLOCK_M = 128`，`BLOCK_N = 256`，`BLOCK_K = 256`，元素是 bf16（2 字节）：
 
-#### 1.1.4.1 phase 和 phase parity
+- A tile：`128 × 256 × 2 = 65536` 字节
+- B tile：`256 × 256 × 2 = 131072` 字节
+- 这个 phase 合计 `196608` 字节，代码里的 `cp_size`
 
-**Phase** 是同一份 `mbarrier` 的第几轮同步。`mbarrier` 对象只有一个，K 循环里却要同步很多次；每一轮「producer arrive + TMA 拷完 → consumer 才能读」就是一个 phase。
+v1b 在这个 phase 里发两条 TMA，一条 A、一条 B，然后 **一次** `mbarrier.arrive.expect_tx`。两条拷贝写在指令里的是同一个 `mbar_addr`，所以各自完成时都会来减这个对象的 tx-count。`expect_tx` 只需要把合计字节加进去一次。
 
-一轮结束的条件仍是 pending arrival 和 tx-count 都到 0。硬件然后进入下一 phase，并把 pending arrival 恢复成 `init` 时的期望值，tx-count 回到 0。不必再次调用 `mbarrier.init`。
+| 发生了什么 | pending arrival | tx-count |
+|---|---|---|
+| `init(1)` 之后，phase 0 开始 | 1 | 0 |
+| 发出两条 TMA。拷贝还在进行 | 1 | 0 |
+| `arrive.expect_tx(196608)`：arrive 减 1，同时加上合计字节 | 0 | 196608 |
+| A 拷完，`complete_tx` 减掉 65536 | 0 | 131072 |
+| B 拷完，`complete_tx` 减掉 131072 | 0 | 0 |
 
-```
-iter_k=0:  发 TMA → arrive/expect_tx → wait  →  phase 0 完成
-iter_k=1:  发 TMA → arrive/expect_tx → wait  →  phase 1 完成
-iter_k=2:  ...                                →  phase 2 完成
-```
+两个数都变成 0 的那一刻，phase 0 完成。少一个都不算完：只有 arrive、字节还没减完，线程继续等；字节已经减完、还没有人 arrive，也继续等。
 
-硬件不保存 `0, 1, 2, 3, ...` 这种完整编号，只留 1 bit：当前是偶数轮还是奇数轮。这个 bit 叫 **phase parity**（奇偶）。
+发出拷贝和 `expect_tx` 谁先被硬件记账都可以。上面的表是 `expect_tx` 先到的情况。若某条拷贝先完成，`complete_tx` 会把 tx-count 减成负数；随后 `expect_tx` 加上同一批字节，两个操作在 0 处会合。PTX 允许 tx-count 为负，范围是 −(2^20 − 1) 到 2^20 − 1。所以代码可以先发 TMA，再登记字节数。
+
+v1a 的 2D 路径把同一块 A、B 拆成很多条宽度为 8 的拷贝，`complete_tx` 会减很多次。减掉的总和仍是 `196608`，`expect_tx` 仍然只调用一次，参数仍是这个总和。barrier 不记录「发了几条指令」，只核对字节加起来是否回到 0，以及 arrive 是否到齐。
+
+#### 1.1.4.2 这个 phase 结束以后
+
+phase 完成时，硬件做两件事：进入下一个 phase，并把 pending arrival **重新写成期望次数**。这里期望次数一直是 1，所以下一 phase 开始时 pending arrival 又是 1，tx-count 则停在刚才已经变成 0 的那个值上，等下一次 `expect_tx` 再往上加。
+
+期望次数必须是 1 这种「还需要有人 arrive」的数。phase 完成的条件包含 pending arrival == 0。若结束时把它留在 0，下一 phase 在任何人 arrive 之前就已经满足这一半条件。
+
+整个 K 循环都不再调用 `init`。`mbarrier.init` 只能用在一块还不是 mbarrier 的 shared memory 上；对一块已经初始化好的对象再 `init`，PTX 定义为未定义行为。
+
+#### 1.1.4.3 等待的线程只问 0 或 1
+
+其他线程不读 pending arrival，也不读 tx-count。它们调用 `mbarrier.try_wait.parity`，参数是 **phase parity**：phase 编号的奇偶，偶数轮是 0，奇数轮是 1。
 
 ```
 phase:   0, 1, 2, 3, 4, 5, ...
 parity:  0, 1, 0, 1, 0, 1, ...
 ```
 
-parity 就是 phase 编号的 0/1。phase 0、2、4 的 parity 是 0，phase 1、3、5 的 parity 是 1。`mbarrier.try_wait.parity` 等待的是这个 0/1 对应的那一轮是否已经完成，不是完整的轮次编号。
+这条指令只能问两轮里的一轮：当前还没完成的 phase，或者刚刚完成的上一轮。问当前这一轮，返回值是假，线程继续等；问刚刚完成的那一轮，返回值是真。再往前的轮次不在这条指令的有效范围内。下一 phase 执行 arrive 之前，至少要有一次 `try_wait` 或 `test_wait` 已经对当前 phase 返回真。循环里先 `wait`、下一次迭代再 arrive，就是在满足这件事。
+
+`try_wait` 和 `test_wait` 都是「看一眼」。`test_wait` 看完立刻返回。`try_wait` 在这一轮还没完成时可以先把线程挂起，完成后再回来；后面那个立即数是挂起时间的提示，可以不写。仓库里的 `mbarrier_wait` 用 `try_wait` 包成一个循环，返回值变成真才离开：
 
 ```cpp
-int phase = 0;                       // 第一次等待偶数轮
-for (...) {
-    // tid==0 发 TMA + arrive.expect_tx
-    mbarrier_wait(mbar_addr, phase); // 等待当前这个 parity 完成
-    phase ^= 1;                      // 下次等待相反的 parity
+// common.h，来自 CUTLASS 的 wait 循环
+void mbarrier_wait(int mbar_addr, int phase) {
+  uint32_t ticks = 0x989680;
+  asm volatile(
+    "{\n\t"
+    ".reg .pred P1;\n\t"
+    "LAB_WAIT:\n\t"
+    "mbarrier.try_wait.parity.acquire.cta.shared::cta.b64 P1, [%0], %1, %2;\n\t"
+    "@P1 bra.uni DONE;\n\t"
+    "bra.uni LAB_WAIT;\n\t"
+    "DONE:\n\t"
+    "}"
+    :: "r"(mbar_addr), "r"(phase), "r"(ticks)
+  );
 }
 ```
 
-`phase ^= 1` 让软件保存的 0/1 和硬件已经翻转的 parity 保持一致。翻转错一次，有两种不同的结果：
+`P1` 是一条 0/1 判断。为 1 就跳到 `DONE`，否则回到 `LAB_WAIT` 再问一次。`.acquire` 表示：这次返回真以后，本线程随后去读 shared memory，能看见这一轮 TMA 写下的数据。
 
-- 忘记翻转，或者 `wait` 成功之后又多翻转一次（`0 → 1 → 0`）：下一轮仍去 `wait(0)`。parity 0 已经完成，`try_wait` 立刻成功，线程读到还没拷完的 shared memory。
-- 在第一次 `wait` 之前就多翻转一次，例如一开始就 `wait(1)`：当前 phase 还是 0，这个线程在等 1。发出下一轮 TMA 的线程如果也停在同一次等待上，两边都不再前进，结果是死锁。
+软件自己保存这个 0/1，初值是 0，因为 `init` 把当前 phase 设成 0。每次 `wait` 返回之后执行 `phase ^= 1`，下一次就去问新的当前 phase。PTX 手册里的例子用 `循环次数 & 1`，和反复异或是同一件事。
 
-消费者线程不检查 pending arrival 还剩多少、tx-count 还剩多少，只检查自己等待的那个 parity 是否已经完成。
+```cpp
+int phase = 0;
+for (int iter_k = 0; iter_k < K / BLOCK_K; iter_k++) {
+    // 发出 TMA 的线程：两条拷贝 + arrive.expect_tx(cp_size)
+    mbarrier_wait(mbar_addr, phase);  // 全体线程，包括发出 TMA 的那个
+    phase ^= 1;
+    // 这里才能读这块 shared memory
+}
+```
+
+`phase ^= 1` 是在跟上硬件。跟丢一次，问到的就不再是当前这轮：
+
+- 这一轮已经等完，却忘了翻转，下一次仍去 `wait(0)`。此时 0 是刚刚完成的上一轮，`try_wait` 马上返回真。线程以为新的拷贝也结束了，实际读到的 shared memory 还是旧的，或者新的拷贝只写了一部分。
+- 第一次等待之前就多翻转一次，一开始就 `wait(1)`，而发出 TMA 的线程也停在同一次等待里。phase 0 可以完成，但大家等的是 phase 1。phase 1 的 arrive 要等这次 `wait` 返回以后才会发出，于是谁也不再往前走。
+
+#### 1.1.4.4 初始化和 v1 里的第二次等待
+
+对象要先被两个使用者看见，顺序是：
+
+```cpp
+if (tid == 0) {                              // v1 里是 warp_id == 0 && elect_sync()
+    mbarrier.init.shared::cta.b64 [mbar_addr], 1;
+    fence.mbarrier_init.release.cluster;     // TMA 那条执行通道能看见这份对象
+}
+__syncthreads();                             // CTA 里其余线程能看见这份对象
+```
+
+`fence.mbarrier_init` 的对象是 TMA。后面的 `complete_tx` 要写这份 mbarrier；TMA 若还没看见 `init`，后续行为没有定义。`__syncthreads()` 的对象是同一个 CTA 里接下来要 `wait` 的线程。两条都要留。
+
+[matmul_v1.cu](https://github.com/gau-nernst/learn-cuda/blob/3b90ac9b/02e_matmul_sm100/matmul_v1.cu) 比博客里的草图多等一次。同一次 K 循环里，等完 TMA 之后会发 `tcgen05.mma`，再用 `tcgen05.commit` 对 **同一个** mbarrier 做一次 arrive，然后第二次 `mbarrier_wait`。所以一次 K 迭代用掉两个 phase：第一次等待是 TMA（第一轮循环里 parity 是 0），第二次等待是 MMA（parity 是 1）。下一次 K 迭代的 TMA 才回到 parity 0。MMA 那次只有 arrive，没有新的 `expect_tx`；`commit` 何时把 pending arrival 减 1，留到后面 MMA 那一节。这里要先记住的是：翻转跟的是「每一次等待」，不是「每一次 K 迭代」。
 
 ### 1.1.5 这一节真正想留下的结论
 
@@ -256,7 +330,7 @@ for (...) {
 
 ## 1.2 学习这一节要记什么
 
-**不用背 PTX 指令的完整字符串。** 要记住的是同步协议、布局约定和 `mbarrier` 状态机。PTX 可以包成几个 wrapper 函数；具体拼写去 [PTX doc](https://docs.nvidia.com/cuda/parallel-thread-execution/) 里搜索即可。
+**不用背 PTX 指令的完整字符串。** 要记住的是同步协议、布局约定和 `mbarrier` 状态机。PTX 可以封装为几个 wrapper 函数；具体拼写去 [PTX doc](https://docs.nvidia.com/cuda/parallel-thread-execution/) 里搜索即可。
 
 作者后文也是这样做的：`tma_2d_gmem2smem()`、`mbarrier_wait()`、`tcgen05_mma_f16()` 各包一层，主循环里只留下同步逻辑。CUTLASS 和 DeepGEMM 同样如此。写高性能 kernel 时，真正容易出错的是 **同步顺序写错、layout 对不上、phase 没有正确翻转**，不是某条指令少写了 `.shared::cta`。
 
@@ -300,6 +374,7 @@ arrive                  pending arrival 减 1
 expect_tx(A 的字节 + B 的字节)
                         tx-count 加上这些字节
 TMA 的 complete_tx      tx-count 减去已经拷完的字节
+                        拷贝也可以早于 expect_tx 记账，那时 tx-count 先变成负数，再被加回 0
         │
         ▼
 pending arrival == 0 且 tx-count == 0
@@ -347,7 +422,7 @@ loop K:
 - `__syncthreads()`：让 **CTA 里其他线程** 看见刚初始化的 `mbarrier`
 - 两者职责不同，不能互相替代
 
-下一节的 acquire-release 可以压成一句话：`arrive.expect_tx` 是 release，`try_wait` 是 acquire。`wait` 返回之后，这次 TMA 写入 shared memory 的数据，对后续 MMA 可见。
+下一节的 acquire-release 可以压缩成一句话：`arrive.expect_tx` 是 release，`try_wait` 是 acquire。`wait` 返回之后，这次 TMA 写入 shared memory 的数据，对后续 MMA 可见。
 
 ### 1.2.5 地址转换和发起约束
 
@@ -362,12 +437,12 @@ loop K:
 
 | 指令 | 作用 | 怎么对待 |
 |---|---|---|
-| `cp.async.bulk.tensor.2d...complete_tx` | 发出 TMA | 包成 `tma_gmem2smem(dst, tmap, x, y, mbar)` |
-| `mbarrier.init` | 写入 expected arrival。pending arrival 从该值开始减 | 包成 `mbarrier_init(addr, count)` |
+| `cp.async.bulk.tensor.2d...complete_tx` | 发出 TMA | 封装为 `tma_gmem2smem(dst, tmap, x, y, mbar)` |
+| `mbarrier.init` | 写入 expected arrival。pending arrival 从该值开始减 | 封装为 `mbarrier_init(addr, count)` |
 | `fence.mbarrier_init` | 让 async proxy 看见刚初始化的 `mbarrier` | 跟在 init 后面，一起封装 |
-| `mbarrier.arrive.expect_tx.release` | arrive，并登记期望字节数 | 包成 `mbarrier_arrive_expect_tx(addr, bytes)` |
+| `mbarrier.arrive.expect_tx.release` | arrive，并登记期望字节数 | 封装为 `mbarrier_arrive_expect_tx(addr, bytes)` |
 | `mbarrier.try_wait.parity.acquire` | 自旋等待当前 phase 完成 | 直接抄 CUTLASS 的 wait loop |
-| `cuTensorMapEncodeTiled` | host 编码 Tensor Map | 包成 `init_2D_tmap` / `init_3D_tmap` |
+| `cuTensorMapEncodeTiled` | host 编码 Tensor Map | 封装为 `init_2D_tmap` / `init_3D_tmap` |
 
 PTX 修饰符（`.cta`、`.shared::cta`、`.release`、`.acquire`）第一次从参考实现抄对即可。默认语义通常已经正确；作者写成显式修饰符，是为了提醒 acquire-release，不是要默写整条指令。
 
