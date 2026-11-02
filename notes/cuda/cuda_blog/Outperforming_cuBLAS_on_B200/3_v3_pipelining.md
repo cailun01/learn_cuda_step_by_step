@@ -4,7 +4,7 @@
 >
 > 已有笔记：[Pipelining](../tcgen05_for_dummies/5_pipelining.md)
 
-v2 的四档平均是 45.2%。v3 把它拉到 68.5%，是整篇文章里最大的一跳。这一版只做一件事：让 TMA 和 MMA 操作不同的 K tile，不再在同一块 smem 上互相等。发指令的仍然是同一批线程，stage 数也还是手选的 `PIPELINE_DEPTH`。这两件事留给 [v4](4_v4_warp_specialization.md)。
+v2 的四档平均是 45.2%。v3 把它提高到 68.5%，是整篇文章里涨幅最大的一步。这一版只做一件事：让 TMA 和 MMA 操作不同的 K tile，不再在同一块 smem 上互相等。发指令的仍然是同一批线程，stage 数也还是代码里写定的 `PIPELINE_DEPTH`。这两件事留给 [v4](4_v4_warp_specialization.md)。
 
 ## 3.1 v2 的时间线
 
@@ -15,7 +15,7 @@ TMA:  [load 0]          [load 1]          [load 2]
 MMA:          [mma 0]          [mma 1]
 ```
 
-TMA 单元和 Tensor Core 都能同时工作。它们停下来，是因为程序让它们操作同一块 tile。只要 MMA 用的是已经写好的 tile `i`，TMA 去写 tile `i+d`，这两段等待就从关键路径上拿掉了。
+TMA 单元和 Tensor Core 都能同时工作。它们停下来，是因为程序让它们操作同一块 tile。只要 MMA 用的是已经写好的 tile `i`，TMA 去写 tile `i+d`，这两段等待就离开关键路径。
 
 ## 3.2 三段循环
 
@@ -42,7 +42,7 @@ for (int iter_k = num_iters - PIPELINE_DEPTH + 1; iter_k < num_iters; ++iter_k) 
 }
 ```
 
-主循环里 `load` 领先 `compute` 正好 `PIPELINE_DEPTH - 1` 步。深度为 4 时，算 0 的同时加载 3，算 1 的同时加载 4。预取和收尾各负责把这条错位填上、排空。
+主循环里 `load` 领先 `compute` 正好 `PIPELINE_DEPTH - 1` 步。深度为 4 时，算 0 的同时加载 3，算 1 的同时加载 4。预取负责把流水线填满，收尾负责把还留在 smem 里的 tile 算完。
 
 这一版仍是同一批线程在一个循环里既发 TMA 又发 MMA。`load()` 在原文里是一个名字，TMA 那一侧的 wait 包在里面。循环末尾显式等的是 MMA：不等的话，下一轮 `load` 会覆盖还在被读的 stage。mbarrier 按 stage 分开、phase 怎么翻，见 [流水线笔记的 5.2 和 5.6](../tcgen05_for_dummies/5_pipelining.md)。
 
@@ -57,4 +57,4 @@ for (int iter_k = num_iters - PIPELINE_DEPTH + 1; iter_k < num_iters; ++iter_k) 
 | 8192 | 659.9 / 42.5% | 1070.6 / 69.0% | +26.5 pt |
 | 16384 | 639.8 / 44.9% | 911.5 / 64.0% | +19.1 pt |
 
-8192 上 660 → 1071 TFLOPS，大约 1.62 倍。四档都在涨，说明串行等待在每个尺寸上都占了时间，不只是大矩阵的带宽问题。16384 的点数少一些：K 更长，流水线填满之后每轮仍要付的那部分还在。一是 stage 不够深，二是同一个线程还在来回发 TMA 和 MMA。[v4](4_v4_warp_specialization.md) 处理这两件事。
+8192 上 660 → 1071 TFLOPS，大约 1.62 倍。四档都在涨，说明串行等待在每个尺寸上都占了时间，不只是大矩阵的带宽问题。16384 的涨幅小一些：K 更长，流水线填满之后，每一轮仍然存在的开销还在。一是 stage 数不够，二是同一个线程还在交替发出 TMA 和 MMA。[v4](4_v4_warp_specialization.md) 处理这两件事。

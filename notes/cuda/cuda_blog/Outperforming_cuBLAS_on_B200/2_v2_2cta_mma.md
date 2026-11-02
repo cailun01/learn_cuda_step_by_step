@@ -4,15 +4,15 @@
 >
 > 已有笔记：[2-SM MMA](../tcgen05_for_dummies/7_2sm_mma.md) 讲了 cluster、Peer CTA、`mapa` 和 multicast commit 的指令形态。这一节补原文的算术强度计算，以及 v2 的百分比为什么几乎不动。
 
-v2 把同一 cluster 里的两个 CTA 配成一对，用一条 `cta_group = 2` 的 MMA 产出 `256×256` 的输出。四档平均从 44.1% 到 45.2%。原文把这个结果说清楚了：cluster 级同步吃掉了算术强度的收益；真正留下来的是每块 smem 变小，后面可以多放几个 stage。
+v2 把同一 cluster 里的两个 CTA 配成一对，用一条 `cta_group = 2` 的 MMA 产出 `256×256` 的输出。四档平均从 44.1% 到 45.2%。原文把这个结果说清楚了：cluster 级同步抵消了算术强度提高带来的收益；真正留下来的是每块 smem 变小，后面可以多放几个 stage。
 
 ## 2.1 一对 CTA 各拿什么
 
 `__cluster_dims__(2, 1, 1)` 在编译期把 cluster 定成 2 个 CTA。维度启动之后不能改。`%cluster_ctaid.x` 给出这对 CTA 里的 rank，0 或 1。CTA0 是 leader，只有它发 MMA。
 
-数据切法：
+数据划分：
 
-| 矩阵 | 怎么切 | 放在哪 |
+| 矩阵 | 划分方式 | 放在哪 |
 |---|---|---|
 | A | 沿 M。每个 CTA 一块 `BM` 行，两块拼成 `2·BM` | 各写各的 smem |
 | B | 沿 N。每个 CTA 只搬 `BN / 2` 列 | 各写各的 smem，MMA 通过 distributed shared memory 看到另一半 |
@@ -53,7 +53,7 @@ B 字节    = 16 × 256 × 2       = 8,192
 强度      = 2,097,152 / 16,384 = 128
 ```
 
-`128 / 85.3 = 1.5`，也就是 `24,576 / 16,384 = 1.5`。flop 没变，少搬的那 8,192 字节全是重复的 B。B 原来占操作数字节的三分之二（16384/24576），砍掉一半之后总字节正好变成原来的 2/3，强度变成 1.5 倍。
+`128 / 85.3 = 1.5`，也就是 `24,576 / 16,384 = 1.5`。flop 没变，少搬的那 8,192 字节全是重复的 B。B 原来占操作数字节的三分之二（16384/24576），B 的字节减半之后总字节正好变成原来的 2/3，强度变成 1.5 倍。
 
 ## 2.3 kernel 里对应的改动
 
@@ -87,4 +87,4 @@ copy_size = (BM + BN / CTA_GROUP_SIZE) × BK × sizeof(bf16)
 2-CTA 一块 stage = (128 + 128) × 64 × 2 = 32 KB
 ```
 
-227 KB 的 smem 里，1-CTA 大约放 4 个 stage（`227×1024 / 49152 ≈ 4.7`），2-CTA 大约放 7 个（`227×1024 / 32768 ≈ 7.1`）。v2 自己还没用这些多出来的格子。[v3](3_v3_pipelining.md) 先用一个固定的 pipeline depth 把 TMA 和 MMA 重叠起来，[v4](4_v4_warp_specialization.md) 再把 stage 数加到 smem 装得下的上限。
+227 KB 的 smem 里，1-CTA 大约放 4 个 stage（`227×1024 / 49152 ≈ 4.7`），2-CTA 大约放 7 个（`227×1024 / 32768 ≈ 7.1`）。v2 自己还没有用上这些多出来的 stage。[v3](3_v3_pipelining.md) 先用一个固定的 pipeline depth 把 TMA 和 MMA 重叠起来，[v4](4_v4_warp_specialization.md) 再把 stage 数加到 smem 装得下的上限。
