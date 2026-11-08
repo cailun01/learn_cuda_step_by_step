@@ -1,6 +1,6 @@
 # 在 AI 时代如何学习写 kernel
 
-这份计划先只覆盖 NVIDIA Blackwell 上的 dense GEMM，然后是 Flash Attention。可运行的代码用 CUDA。书里的示例语言是 TIRx，第二部分先不读。先在这条路径上学会做诊断，再迁到 Hopper 的 WGMMA、RMSNorm 和 decode 这类以访存为主的融合，以及 grouped GEMM。
+Modern_GPU_Programming_For_MLSys 这份计划先只覆盖 NVIDIA Blackwell 上的 dense GEMM，然后是 Flash Attention。可运行的代码用 CUDA。书里的示例语言是 TIRx，第二部分以 TIRx 为主，先不读。先在这条路径上学会做诊断，再迁到 Hopper 的 WGMMA、RMSNorm 和 decode 这类以访存为主的融合，以及 grouped GEMM。
 
 学习时要能独立判断一段 kernel 慢在哪里，以及一次改动是否针对了这个原因。指令字段不必先记住。进入「AI 修改、人验收」之前，要先有一份能运行、结果正确的 v1。[tcgen05 for dummies](../cuda_blog/tcgen05_for_dummies/1_tma_and_mbarrier_for_dummies.md) 和 [Outperforming cuBLAS on B200](../cuda_blog/Outperforming_cuBLAS_on_B200/README.md) 已经在一条 bf16 GEMM 上用过这套诊断。
 
@@ -10,7 +10,7 @@
 
 **先算上限。** 先算出一次计算至少要搬运多少字节、完成多少运算，再拿这两个数和芯片的算力、带宽比较。随后的优化，是减少超出这个下限的字节，或者让本该工作的单元保持工作。
 
-**发出和完成是两件事。** TMA 和 MMA 都是异步的。mbarrier 用来保证下面两件事按顺序发生：数据到达之后才能读；上一轮用完这块缓冲区之后，下一轮才能覆盖它。
+**发出和完成是两件事。** TMA 和 MMA 都是异步的。mbarrier 用来保证这两件事按顺序发生：（1）数据到达之后才能读；（2）上一轮用完这块缓冲区之后，下一轮才能覆盖它。
 
 **先把现象归到一类原因，再选择改法。** 原因有三类：等待顺序、多余字节、空闲单元。空闲单元也包括最后一波里没有分到输出块的 SM。
 
@@ -32,7 +32,7 @@
 
 kernel 停住和单元空闲要分开记录。`phase` 和应当等待的相位不一致，或者 mbarrier 的到达计数错误，线程会一直等待，计时会显得特别慢。这是同步关系写错了。单元空闲指同步关系正确，但重叠不够，本该工作的单元停了下来。TMEM 或 shared memory 的布局错误时，输出会在没有报错的情况下算错。Flash Attention 的 rescaling 或 mask 错误时，输出是错的，计算单元的占用率仍然可以很高。同步关系的查法见 [调试 Warp-Specialized Kernels](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/appendix/debugging_warp_specialized.md)。
 
-每一次改动开始前写下三句：
+每一次改动开始前写下三个问题：
 
 1. 现在空闲的单元是哪一个，或多出来的字节来自哪一次搬运。
 2. 改完后哪个计数器应该变化，在哪个问题规模上应该变化。调度和 L2 的改动，要写明 2048 可以不变、8192 或 16384 应该变化。
@@ -56,7 +56,7 @@ Stream-K 和 Cluster Launch Control 处理的是同一类现象：最后一波�
 
 ## 怎么读这本书
 
-书的示例是 TIRx。这里的可运行代码是 [blackwell_gemm](https://github.com/Better-Call-Paul/blackwell_gemm) 的 CUDA，所以第二部分先不读。第一部分用来查原理和名词，第三部分用来做实验。不必先读完整本书再开始改代码。
+书的示例是 TIRx。其他的可运行代码是 [blackwell_gemm](https://github.com/Better-Call-Paul/blackwell_gemm) 的 CUDA，所以第二部分先不读。第一部分用来查原理和名词，第三部分用来做实验。不必先读完整本书再开始改代码。
 
 第一部分的每一章只回答一个问题：这一章减少的是哪一种等待，或者少搬运的是哪一类字节；哪个性能计数器能够显示这个变化。计数器的读法见 [怎么读一份 profile](how_to_read_a_profile.md)。
 
