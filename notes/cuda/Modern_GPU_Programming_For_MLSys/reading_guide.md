@@ -8,9 +8,11 @@
 
 隔几天再打开一份 kernel，先写这三句：**谁在等谁，多搬了哪一轮字节，哪个单元停着。** 三句还说得出来，再往下看；说不出来，就只回到能对上这三句的那一节。
 
+写这三句之前，先确认两件事：这段时间在 kernel 的周期里，还是在 host、启动或路由上；慢的几个尺寸是不是同一个原因。变快要大于这一次运行的噪声，每个尺寸分开看。这两件事和后面的提问顺序，记在 [如何学习写 kernel](how_to_learn_writing_kernels.md)，问题全文在 [KERNELSEEK 的问题库](../cuda_agent/kernelseek/README.md) 第 11 节。
+
 读完下面这些，要能不翻书说出来。说不出来的那一条，再回到对应章节，只补这一条。
 
-**先判断卡在哪。** 算术强度是每搬运 1 字节完成多少运算。和 roofline 的拐点比较：访存受限就减少搬运的字节，计算受限就减少计算单元的等待。顺序是：先算强度，再对拐点，再量离上限还有多远。出处是 [Kernel 性能从何而来](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/chapter_performance/index.md)。这一章比后面的指令章更值得慢读，已有的 GEMM 笔记没有把这个判断顺序写出来。
+**先判断卡在哪。** 算术强度是每搬运 1 字节完成多少运算。和 roofline 的拐点比较：访存受限就减少搬运的字节，计算受限就减少计算单元的等待。顺序是：先算强度，再对拐点，再量离上限还有多远。出处是 [Kernel 性能从何而来](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/chapter_performance/index.md)。斜线怎么从带宽和算术强度画出来，写在 [怎么画一张 roofline](how_to_draw_a_roofline.md)。这一章比后面的指令章更值得慢读，已有的 GEMM 笔记没有把这个判断顺序写出来。
 
 **发出和完成是两件事。** warp 是调度单位。TMA 和 MMA 由一个线程发出，发出之后线程就返回。一块缓冲区有两道先后顺序：数据到达之后才能读，上一轮用完才能覆盖。mbarrier 管这两道。
 

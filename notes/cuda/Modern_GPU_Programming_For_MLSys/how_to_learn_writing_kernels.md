@@ -4,11 +4,11 @@ Modern_GPU_Programming_For_MLSys 这份计划先只覆盖 NVIDIA Blackwell 上�
 
 学习时要能独立判断一段 kernel 慢在哪里，以及一次改动是否针对了这个原因。指令字段不必先记住。进入「AI 修改、人验收」之前，要先有一份能运行、结果正确的 v1。[tcgen05 for dummies](../cuda_blog/tcgen05_for_dummies/1_tma_and_mbarrier_for_dummies.md) 和 [Outperforming cuBLAS on B200](../cuda_blog/Outperforming_cuBLAS_on_B200/README.md) 已经在一条 bf16 GEMM 上用过这套诊断。
 
-[Modern GPU Programming For MLSys](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/index.md)（[英文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/en/index.md)）的第一部分讲这些原理。第三部分和第四部分分别用 GEMM 和 Flash Attention 各完整讲一次。
+[Modern GPU Programming For MLSys](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/index.md)（[英文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/en/index.md)）的第一部分讲这些原理。第二部分介绍 TIRx。第三部分和第四部分分别用 GEMM 和 Flash Attention 各完整讲一次。
 
 ## 要掌握的原理
 
-**先算上限。** 先算出一次计算至少要搬运多少字节、完成多少运算，再拿这两个数和芯片的算力、带宽比较。随后的优化，是减少超出这个下限的字节，或者让本该工作的单元保持工作。
+**先算上限。** 上限是这次计算最短能用的时间，换成吞吐就是最高能到多少。完成全部运算至少要花的时间，等于运算次数除以芯片算力。搬完最少字节至少要花的时间，等于最少字节除以芯片带宽。这两个时间里较长的一个就是最短时间，因为计算不可能比其中任何一个更快。
 
 **发出和完成是两件事。** TMA 和 MMA 都是异步的。mbarrier 用来保证这两件事按顺序发生：（1）数据到达之后才能读；（2）上一轮用完这块缓冲区之后，下一轮才能覆盖它。
 
@@ -24,11 +24,13 @@ Modern_GPU_Programming_For_MLSys 这份计划先只覆盖 NVIDIA Blackwell 上�
 
 **硬件资源按固定大小划分。** shared memory 的容量决定能放几个 stage。TMEM 有 512 列，决定两块累加器能否同时放在 TMEM 里。L2 的容量决定哪些矩阵边长会受到调度改动的影响。SM 数和 cluster 数决定最后一波是否还有空闲的 SM。
 
-这条原理要用问题规模来检验。[Outperforming cuBLAS on B200](../cuda_blog/Outperforming_cuBLAS_on_B200/README.md) 里，2048 从 v4 起吞吐不再提高；8192 和 16384 才随着 Hilbert 调度和 Cluster Launch Control 继续变化。验收时要事先写明预期出现在哪个边长上。
+这条原理要用问题规模来检验。[Outperforming cuBLAS on B200](../cuda_blog/Outperforming_cuBLAS_on_B200/README.md) 里，2048 从 v4 起吞吐不再提高；8192 和 16384 才随着 Hilbert 调度和 Cluster Launch Control 继续变化。验收时要事先写明预期出现在哪个尺寸。
 
 ## 每一次改动怎么验收
 
-先和参考实现对比结果，或至少核对 checksum。答案正确之后，再看 Nsight Compute。四条原理说明报告里该问什么；计数器怎么读，见 [怎么读一份 profile](how_to_read_a_profile.md)。
+动 kernel 之前，先写明这段时间花在哪里。它可能在 kernel 的周期里，也可能在 host、启动、路由，或每次调用都重新建立的描述符上。[怎么读一份 profile](how_to_read_a_profile.md) 里，`Waves Per SM` 接近 1 或不到 1 时，先看启动的 block 够不够，先不要改 kernel 内部。慢的几个尺寸先按原因分组：同一原因的放在一起改，原因不同的分开改。完成条件按每个尺寸分开写。几何平均可以掩盖一个仍然落后的尺寸。一次变快，要大于这一次运行测到的噪声，并且在事先写明的那些尺寸上仍然成立。
+
+先和参考实现逐个元素对比输出。做不到逐个对比时，把本次输出的全部分量合成一个数，再和一次已知正确的输出合成的数比较。这个数叫 checksum，常见做法是把所有元素相加。两个数不同，说明输出算错了，但看不出错在哪一个元素。答案正确之后，再看 Nsight Compute。四条原理说明报告里该问什么；计数器怎么读，见 [怎么读一份 profile](how_to_read_a_profile.md)。
 
 kernel 停住和单元空闲要分开记录。`phase` 和应当等待的相位不一致，或者 mbarrier 的到达计数错误，线程会一直等待，计时会显得特别慢。这是同步关系写错了。单元空闲指同步关系正确，但重叠不够，本该工作的单元停了下来。TMEM 或 shared memory 的布局错误时，输出会在没有报错的情况下算错。Flash Attention 的 rescaling 或 mask 错误时，输出是错的，计算单元的占用率仍然可以很高。同步关系的查法见 [调试 Warp-Specialized Kernels](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/appendix/debugging_warp_specialized.md)。
 
@@ -46,7 +48,7 @@ kernel 停住和单元空闲要分开记录。`phase` 和应当等待的相位�
 | 指令字段、swizzle 的位、`phase` 的初值、描述符 | AI 起草，用到时再查 | 这些字段也经常填错，采用之前要核对 |
 | 对答案、对计数器、确认瓶颈是否转移 | 人 | 总时间变短，仍可能没有针对事先写下的原因 |
 
-提示词里写明两件事：现在空闲的是哪个单元，或多出来的字节来自哪一次搬运；这次只改这一个原因。stage、tile 和 epilogue 留到后面各自的一次改动。一次改多处时，无法知道是哪一条原理起了作用。
+提示词写这次要回答的问题：现在空闲的是哪个单元，或多出来的字节来自哪一次搬运，并用哪个数字回答；这次只改这一个原因。stage、tile 和 epilogue 留到后面各自的一次改动。一次改多处时，无法知道是哪一条原理起了作用。改法清单，以及事先把 profiler 收成的一句结论，先不放进提示词。问题按什么顺序问，见 [KERNELSEEK 的问题库](../cuda_agent/kernelseek/README.md) 第 11 节。那一节按「时间在不在 kernel 里、上限是哪一条、哪一个单元超出周期预算」排列。其中 72 条来自公开资料，作者的 agent 还没有用过；翻的时候当作问题清单，不当作已经验证的改法。
 
 ## 用到再查的细节
 
@@ -56,7 +58,7 @@ Stream-K 和 Cluster Launch Control 处理的是同一类现象：最后一波�
 
 ## 怎么读这本书
 
-书的示例是 TIRx。其他的可运行代码是 [blackwell_gemm](https://github.com/Better-Call-Paul/blackwell_gemm) 的 CUDA，所以第二部分先不读。第一部分用来查原理和名词，第三部分用来做实验。不必先读完整本书再开始改代码。
+书的示例代码都是 TIRx。在本书之外，其他的可运行代码是 [blackwell_gemm](https://github.com/Better-Call-Paul/blackwell_gemm) 的 CUDA，所以第二部分关于 TIRx 的可以先不读。第一部分用来查原理和名词，第三部分用来做实验。不必先读完整本书再开始改代码。
 
 第一部分的每一章只回答一个问题：这一章减少的是哪一种等待，或者少搬运的是哪一类字节；哪个性能计数器能够显示这个变化。计数器的读法见 [怎么读一份 profile](how_to_read_a_profile.md)。
 

@@ -124,13 +124,8 @@ Attention 介于这两个极端之间。它的算术强度取决于序列长度�
 下面用一个简化模型说明这种复用。假设一个 CTA 计算 `B_M × B_N` 的 C tile；每个 K-stage 加载 `B_M × B_K` 的 A tile 和 `B_K × B_N` 的 B tile；每个元素占 `s` bytes。只统计这个 stage 的 A/B global memory 访问，不考虑 C 的读写，算术强度近似为：
 
 $$
-\mathrm{AI}
-\approx
-\frac{2 \times B_M \times B_N \times B_K}
-{s \times (B_M \times B_K + B_K \times B_N)}
-=
-\frac{2 \times B_M \times B_N}
-{s \times (B_M + B_N)}
+\mathrm{AI} \approx \frac{2 \times B_M \times B_N \times B_K}{s \times (B_M \times B_K + B_K \times B_N)}
+= \frac{2 \times B_M \times B_N}{s \times (B_M + B_N)}
 $$
 
 如果 `B_M = B_N = B`，就变成：

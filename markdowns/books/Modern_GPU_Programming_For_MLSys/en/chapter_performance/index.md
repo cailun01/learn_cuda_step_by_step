@@ -171,13 +171,8 @@ and each element occupies `s` bytes. Counting only the A/B global-memory traffic
 ignoring reads and writes of C, the arithmetic intensity is approximately:
 
 $$
-\mathrm{AI}
-\approx
-\frac{2 \times B_M \times B_N \times B_K}
-{s \times (B_M \times B_K + B_K \times B_N)}
-=
-\frac{2 \times B_M \times B_N}
-{s \times (B_M + B_N)}
+\mathrm{AI} \approx \frac{2 \times B_M \times B_N \times B_K}{s \times (B_M \times B_K + B_K \times B_N)}
+= \frac{2 \times B_M \times B_N}{s \times (B_M + B_N)}
 $$
 
 If `B_M = B_N = B`, this becomes:
