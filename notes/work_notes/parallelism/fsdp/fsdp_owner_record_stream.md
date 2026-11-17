@@ -20,12 +20,21 @@ producer stream / consumer stream pipeline：AG stream 上的 all-gather 提前�
 
 CUDA stream 是一个 GPU 工作的先进先出（FIFO）队列。同一条 stream 上的工作按顺序执行，不同 stream 上的工作则可能重叠。下面两个原语用于建立跨 stream 的执行顺序，而且**两者都作用于 GPU 端，不会阻塞 CPU** ：
 
-- s.wait_stream(other)：从此刻起加入 s 队列的工作，要等待**当前已经加入**  other 队列的所有工作完成。
-- s.wait_event(e)：控制粒度更细。从此刻起加入 s 队列的工作，只需等待另一条 stream 执行到 e = other.record_event() 所记录的那个时间点。
+- `s.wait_stream(other)`：从此刻起加入 s 队列的工作，要等待**当前已经加入**  other 队列的所有工作完成。
+- `s.wait_event(e)`：控制粒度更细。从此刻起加入 s 队列的工作，只需等待另一条 stream 执行到 `e = other.record_event()` 所记录的那个时间点。
 
 ![](https://pic4.zhimg.com/v2-043d8199eb1d65b62a7908a66725e72b_r.jpg)
 
 `q.wait_stream(p)` 让 stream q 等待 stream p 中已入队的全部工作；`q.wait_event(e)` 只让 q 等待到记录事件 e 的位置
+
+> **先分清两种「事件」。** 本节起会反复出现「事件」，它们都是 **CUDA event**（`torch.cuda.Event`，底层 `cudaEvent_t`），但有两种来源，作用完全不同：
+>
+> | 谁创建 | 出现在本文哪里 | 起什么作用 | 影响什么 |
+> |---|---|---|---|
+> | 你自己：`stream.record_event()` | 「修复方案一 / 二」 | 建立跨 stream 的**执行顺序**：让 AG stream 等到 forward 读完 | 只改执行顺序；不阻塞 CPU，不改变回收时机 |
+> | allocator：`record_stream` 内部的 `insert_events` | 「常规修复：`record_stream`」 | 判断这块**能否回收**：由后续 `malloc` 轮询 `cudaEventQuery` 决定 | 只改回收时机；不建立 stream 间的顺序 |
+>
+> 两者的区别正好是这个话题的核心：`record_stream` 只做了第二种（知道「别人用过」），却把「何时能复用」交给轮询；两处修复方案补的则是第一种（自己建立顺序）。后文单独写「事件」时，按上下文判断是哪一种。
 
 [CUDA caching allocator](https://docs.pytorch.org/devlogs/eager/2026-06-01-cuda-caching-allocator/)会为每个 block 记录它是在哪条 stream 上**分配** 的；block 释放后，也只会被交给**同一条 stream 上** 后续的分配请求。当你对一个 tensor 执行 del 时，allocator 的推理是：“allocation stream 上所有访问这个 block 的 kernel，都在 del 之前入队。因此，这条 stream 上之后入队的 kernel 一定在它们之后执行，而这也是唯一有可能再次分配到该 block 的 stream。”这个推理在单条 stream 内成立，却无法说明其他 stream 的情况。allocator**根本不知道另一条 stream 仍在读取这个 block** 。
 
@@ -41,7 +50,8 @@ CUDA stream 是一个 GPU 工作的先进先出（FIFO）队列。同一条 stre
 
 ## 问题所在：allocator 只看得见一条 stream
 
-下面是一个 naive pipeline。producer stream（ag_stream）对每一层的参数执行“all-gather”（用 torch.full 模拟），consumer stream（default stream）则执行 matmul。wait_stream 保证 forward compute 在生成其所需参数的 all-gather 之后才开始。
+下面是一个 naive pipeline。**producer stream（ag_stream）** 对每一层的参数执行“all-gather”（用 torch.full 模拟），**consumer stream（default stream）** 则执行 matmul。wait_stream 保证 forward compute 在生成其所需参数的 all-gather 之后才开始。
+
 ```python
 prev_params = all_gather(ag_stream, layer_id=1)
 
@@ -88,11 +98,13 @@ matmul 刚刚**入队** ，CPU 就会执行 del prev_params，远早于 matmul �
 
 这并非只存在于理论中的竞态条件。在 H100 上，每次运行都会出现数据损坏：
 
+```
 === BUGGY: no lifetime management ===
 trial  0: CORRUPT  max_diff=10876.0  (expected 0)
 trial  1: CORRUPT  max_diff=10854.0  (expected 0)
 trial  2: CORRUPT  max_diff=10882.0  (expected 0)
 [FAIL] 50/50 trials corrupted, at most 1 param blocks per run (4 layers)
+```
 
 每个元素的正确值应为 HIDDEN * 1 = 4096。每一个被第 k 层覆盖的权重，都会让结果增加 k - 1。max_diff 超过 2 * 4096，说明 fwd L1 读取到了大量已被 AG L4 覆盖的权重，即读到了 4.0，而不是 1.0；否则不可能出现如此大的差值。
 
@@ -102,10 +114,29 @@ trial  2: CORRUPT  max_diff=10882.0  (expected 0)
 
 专门为这个问题设计的 API 是 [Tensor.record_stream](https://docs.pytorch.org/docs/stable/generated/torch.Tensor.record_stream.html)：告诉 allocator，另一条 stream 也使用了这个 tensor。
 
-result **=**  forward(prev_params, x, layer_id **-**  1)
-prev_params.record_stream(default)          *# “default stream 也使用了这个 block”*
- **del**  prev_params
-prev_params **=**  all_gather(ag_stream, layer_id)
+```py
+    result = forward(prev_params, x, layer_id - 1)
+    prev_params.record_stream(default)          # "default also used this block"
+    del prev_params
+    prev_params = all_gather(ag_stream, layer_id)
+```
+
+> **完整版本**：与「问题所在」一节的 buggy 代码相比，只多了一行 `record_stream`，其余完全相同：
+
+```python
+prev_params = all_gather(ag_stream, layer_id=1)
+
+for layer_id in range(2, NUM_LAYERS + 1):
+    default.wait_stream(ag_stream)              # fwd L waits for AG L
+    result = forward(prev_params, x, layer_id - 1)
+    #################################################
+    # 新增：default 也会使用 prev_params 所在 block
+    prev_params.record_stream(default)
+    #################################################
+    del prev_params                             # matmul is still running!
+
+    prev_params = all_gather(ag_stream, layer_id)
+```
 
 这个方案能保证正确性（0/50 trials corrupted）。allocator 内部会执行以下操作：
 
@@ -119,8 +150,10 @@ prev_params **=**  all_gather(ag_stream, layer_id)
 
 record_stream：AG stream 上的每次分配发生时，前一 block 的事件尚未被轮询确认完成，因此每层都分配到一个新的 block
 
+```
 === RECORD_STREAM: correct, allocator polls events ===
 [PASS] 0/50 trials corrupted, at most 4 param blocks per run (4 layers)
+```
 
 四层，四个 block。CPU 在 fwd L1 完成之前就已经提交了全部四次 all-gather，因此每次分配时，前一个 block 对应的事件都尚未完成，只能另外分配一个新的 block。存活 buffer 的数量上限由 **CPU 超前了多少** 决定，而不是由你设计的双 buffer pipeline 决定。这会带来三个实际问题：
 
@@ -142,21 +175,65 @@ record_stream 仍有适用场景：例如不常执行的路径中的一次性交
     result = forward(prev_params, x, layer_id - 1)
     fwd_done = default.record_event()
 
-    ag_stream.wait_event(fwd_done)              # 1. order ag_stream after fwd
-    del prev_params                             # 2. only then release the block
+    ag_stream.wait_event(fwd_done)  # 1. order ag_stream after fwd
+    del prev_params                 # 2. only then release the block
     prev_params = all_gather(ag_stream, layer_id)
 ```
+
+> **完整版本**：与「问题所在」一节的 buggy 代码相比，这里只在 `del` 之前插了两行——
+> `default.record_event()` 在 consumer 上记一个点（“fwd L 读到这里”），
+> `ag_stream.wait_event(fwd_done)` 让 allocation stream 的后续工作等这个点。其余代码一字未改：
+
+```python
+prev_params = all_gather(ag_stream, layer_id=1)
+
+for layer_id in range(2, NUM_LAYERS + 1):
+    default.wait_stream(ag_stream)              # fwd L waits for AG L
+    result = forward(prev_params, x, layer_id - 1)
+    #################################################
+    # 新增：在 consumer 上记一个点
+    fwd_done = default.record_event()
+    # 新增：复用之前先等这个点。
+    # 一定要在 del 语句之前，不能放 del 后面
+    ag_stream.wait_event(fwd_done)
+    #################################################
+    del prev_params         # matmul is still running!
+
+    prev_params = all_gather(ag_stream, layer_id)
+```
+
 这个方案既正确，也只使用一个 block。在 CPU 端，下一次 all-gather 会立即拿到相同的地址。这没有问题：它的 kernel 排在 wait_event 之后，所以在 fwd L1 完成之前不能写入。但这也让整个 pipeline 串行化了。AG L2 必须等到 fwd L1 完成后才能开始，因此 compute stream 每次都得空等对应的 all-gather：
 
 ![](https://pica.zhimg.com/v2-0e9a0364821c1cc62fdd72bb14aa383a_r.jpg)
 
-暂停 producer stream：AG stream 在复用唯一的 block 之前等待每次 forward compute 完成，导致 all-gather 与 forward compute 串行执行
+暂停 producer stream：AG stream 在复用唯一的 block 之前等待每次 forward compute 完成，导致 all-gather 与 forward compute 串行执行。
 
 **必须保持的 invariant。**  所有可能分配到这个 block 的请求，都发生在该 block 的 allocation stream 上。因此，只要保证**在释放 block 之前，先把**  **wait_event**  **加入 allocation stream 的队列** ，就足够了。一定要把 wait_event 放在 del **之前** ，而不是之后。如果先 del，任何插入这两步之间的分配请求——来自 hook、其他模块或其他库——都有可能拿到这个 block，而它提交的 kernel 不会受“等待 consumer stream 完成”这一依赖关系约束。
+
+> **笔记：四个 stream 名字，其实说的是两件事**
+>
+> 这一节前后出现了 creation stream、allocation stream、producer stream、compute stream，容易混在一起。落到这个 demo 的代码上，它们只有两条物理 stream：
+>
+> | 名字 | 属于哪套说法 | 在本 demo 里指谁 |
+> |---|---|---|
+> | creation stream | `record_stream` 文档的用语（“sync back to the creation stream”） | `ag_stream` |
+> | allocation stream | allocator 内部的叫法（每个 block 记着自己在哪条 stream 上分配） | `ag_stream`（同一条） |
+> | producer stream | 数据流视角：谁往里写 | `ag_stream`（all-gather 写参数） |
+> | consumer stream / compute stream | 数据流视角：谁读它 | `default`（matmul 读参数） |
+>
+> 两组词回答的是两个不同问题，不要混：
+>
+> - **allocation / creation stream** 回答「这块内存归哪条 stream」——只有这条 stream 的后续分配才可能复用它，所以 `wait_event` 必须加到**这条** stream 的队列里。上面那条 invariant 之所以用 allocation stream 的说法，正是这个原因。
+> - **producer / consumer** 回答「数据往哪流」——决定谁等谁：consumer 读完之后，producer 才能覆盖。
+>
+> 在这个 demo 里两者恰好重合（分配在 `ag_stream`，写也在 `ag_stream`），但 FSDP2 的 forward 就不重合：参数缓冲分配在 **copy-in stream** 上，all-gather 在 **all-gather stream** 上原地进行，copy-out 在 **compute stream** 上完成。所以原文后面特意写了一句「copy-in stream as the allocation stream」——判断能否复用，看的是**分配**那条 stream，而不是执行 all-gather 的那条。
+>
+> 判别法：读到任何一个 stream 名字，先问「这块内存是谁分配的」（决定 wait 加在哪条 stream 上），再问「谁写、谁读」（决定 wait 的方向）。
 
 ## 修复方案二（推荐）：保留引用，延后 wait_event
 
 要保留通信与计算的重叠，就不要在刚刚**提交完** 第 1 层 forward compute 时释放它的 block，而是保留一个 Python 引用。只要引用仍然存活，allocator 就无法回收这个 block，因此 AG L2 会拿到**另一个 block** 并立即开始执行。再过一步才释放 L1 的 block，同样要先调用 wait_event：
+
 ```py
 keepalive, keepalive_event = None, None
 prev_params = all_gather(ag_stream, layer_id=1)
@@ -174,15 +251,55 @@ for layer_id in range(2, NUM_LAYERS + 1):
     prev_params = all_gather(ag_stream, layer_id)        # gets a different block
 ```
 
+> **笔记：`record_event()` 和 `wait_event()` 功能回顾**
+>
+> 直接套用本文第一节（`## CUDA stream、事件与 CUDA caching allocator`）里的定义：
+>
+> - `default.record_event()`：在 default 队列的**当前位置**记录一个 event，并返回这个 event 对象。它标记的是 `default` 执行到的一个时间点——本文第一节 `wait_event` 定义中写的 `e = other.record_event()`，产生的就是这个 `e`。在这段代码里，它紧跟 `forward(prev_params, x, layer_id - 1)`，所以标记的位置是「第 `layer_id - 1` 层的 forward 被加入 default 队列之后」。下一轮循环时，这个 event 以 `keepalive_event` 的身份交给 `wait_event` 使用，等的也正是这一层。
+> - `ag_stream.wait_event(keepalive_event)`：本文第一节的定义是「从此刻起加入 s 队列的工作，只需等待另一条 stream 执行到 e = other.record_event() 所记录的那个时间点」。把 `s` 换成 `ag_stream` 就是这里的情形：之后加入 `ag_stream` 队列的工作（包括下一次 all-gather 的写入）要等到 `keepalive_event` 所记录的那一层 forward 执行完；而在此之前已经加入队列的 all-gather 不受影响。
+>
+> 两点容易混的：
+>
+> 1. 两个调用都**不阻塞 CPU**——本文第一节那句是「两者都作用于 GPU 端，不会阻塞 CPU」，它们只是往队列里追加顺序约束。
+> 2. `wait_event` **不负责释放内存**。它约束的是「之后加入 `ag_stream` 队列的工作什么时候可以开始」；块什么时候能被复用，由 `del` 决定。
+
+> **笔记：上述代码在做什么**
+>
+> 相对上一节，多出的两个变量各有分工：
+>
+> - `keepalive`：上一轮参数的引用。只要它活着，allocator 就不能回收那块 block；
+> - `keepalive_event`：上一轮 forward 在 compute stream 上记的 event，表示“那一层的读已经入队到这里”。
+>
+> 一次迭代的四步：
+>
+> 1. 开头处理**上一轮**暂存的块：`keepalive`是`prev_params`的引用。先 `ag_stream.wait_event(keepalive_event)` 排一个等待，再 `del keepalive` 把它交回池子——**释放是 `del` 干的**，`wait_event` 只负责让「复用它」的那次写入排在 `keepalive_event` 所记录的那一层 forward 读完之后；
+> 2. `forward(...)` 读当前块，并在 compute stream 上记一个新的 event；
+> 3. 把当前块连同它的 event 存进 `keepalive`（先不释放）；
+> 4. 申请下一层参数——第 3 步还引用着当前块，所以只能拿到**另一块**，all-gather 因此能立刻开跑。
+>
+> 三轮走下来，两块缓冲乒乓：
+>
+> | 迭代 | ① 开头处理 | ② forward 读 | ④ 申请拿到 | ③ 暂存 |
+> |---|---|---|---|---|
+> | `layer_id=2` | 无（`keepalive` 为空） | A | A 仍被引用 → **新块 B** | A + E1 |
+> | `layer_id=3` | `wait(E1)` → `del A` | B | A 已空闲 → **复用 A** | B + E2 |
+> | `layer_id=4` | `wait(E2)` → `del B` | A | B 已空闲 → **复用 B** | A + E3 |
+>
+> 为什么复用是安全的：`wait_event` 只是入队，`del` 才让块立刻可被分配——所以第 ④ 步在 CPU 侧马上拿到 A，但**写 A 的 kernel 排在 wait 之后**。一句话：**分配可以提前发生，写入不能提前发生**。
+>
+> 和方案一的差别：方案一是“释放前就等”，AG 被串行化；方案二是“先让块可复用，只把等待提前入队”，AG 不必等 forward，代价是固定多一块 buffer。
+
 ![](https://pic4.zhimg.com/v2-ac44e58658d2dddf8a7ac678fe9238a1_r.jpg)
 
 保留引用：持有 L1 的引用让 AG L2 使用第二个 block；AG stream 直到即将复用 block A 时，才等待 fwd_done
 
 只有在准备把 block A 复用于 AG L3 之前，producer stream 才会等待；而到了这个时候，fwd L1 通常已经完成或接近完成。compute stream 从不会因为 buffer 复用而等待，它只等待自己真正需要的 all-gather。只要每次 all-gather 的耗时都短于 forward compute，这个等待就能被掩盖。代价既明确又固定：**额外一个**  **buffer，换来通信与计算的重叠** 。两个 block 交替使用：
+
 ```
 === PIPELINED: keep ref + wait_event ===
 [PASS] 0/50 trials corrupted, at most 2 param blocks per run (4 layers)
 ```
+
 这个模式也可以推广到更深的 pipeline：如果允许同时有 N 个 buffer 处于使用中，就在队列里保留 N 个引用，并对最早的那个引用执行“先等待、后释放”。memory bound 由你选定的数量决定，不再取决于 CPU 提交工作时超前了多少。
 
 | 方案                            | 正确性 | producer stream 与 consumer stream 能否重叠 | 参数 block 数量（4 层示例，每次运行的最大值） | block 复用时机由谁决定         |

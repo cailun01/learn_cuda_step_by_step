@@ -2,7 +2,7 @@
 
 > 主要来源：
 > - 用户向文档：[pytorch/torchtitan `docs/fsdp.md`](https://github.com/pytorch/torchtitan/blob/main/docs/fsdp.md)
-> - 设计 RFC：[pytorch/pytorch#114299](https://github.com/pytorch/pytorch/issues/114299)「\[RFC\] Per-Parameter-Sharding FSDP」（2023-11，`@awgu`）
+> - 设计 RFC：[pytorch/pytorch#114299](https://github.com/pytorch/pytorch/issues/114299) “[RFC] Per-Parameter-Sharding FSDP”（2023-11，`@awgu`）
 > - RFC 全文存档（正文 + 截至 2026-11 的 82 条评论）：[`Per-Parameter-Sharding_FSDP_pytorch_issue114299.md`](../../../../markdowns/blog/Per-Parameter-Sharding_FSDP_pytorch_issue114299.md)
 >
 > RFC 是 FSDP2 的设计文档，FSDP1 的 `FlatParameter` 只出现在 RFC 的 Motivation 一节。torchtitan 那篇写的是同一套设计的用户侧摘要，系统细节则让读者回看 RFC。
