@@ -2,6 +2,8 @@
 
 Modern_GPU_Programming_For_MLSys 这份计划先只覆盖 NVIDIA Blackwell 上的 dense GEMM，然后是 Flash Attention。可运行的代码用 CUDA。书里的示例语言是 TIRx，第二部分以 TIRx 为主，先不读。先在这条路径上学会做诊断，再迁到 Hopper 的 WGMMA、RMSNorm 和 decode 这类以访存为主的融合，以及 grouped GEMM。
 
+从零开始的前四周按 [四周路线图](learning_path.md) 走；那份文档到「有一份能跑的 v1」为止。
+
 学习时要能独立判断一段 kernel 慢在哪里，以及一次改动是否针对了这个原因。指令字段不必先记住。进入「AI 修改、人验收」之前，要先有一份能运行、结果正确的 v1。[tcgen05 for dummies](../cuda_blog/tcgen05_for_dummies/1_tma_and_mbarrier_for_dummies.md) 和 [Outperforming cuBLAS on B200](../cuda_blog/Outperforming_cuBLAS_on_B200/README.md) 已经在一条 bf16 GEMM 上用过这套诊断。
 
 [Modern GPU Programming For MLSys](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/index.md)（[英文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/en/index.md)）的第一部分讲这些原理。第二部分介绍 TIRx。第三部分和第四部分分别用 GEMM 和 Flash Attention 各完整讲一次。
@@ -30,7 +32,7 @@ Modern_GPU_Programming_For_MLSys 这份计划先只覆盖 NVIDIA Blackwell 上�
 
 动 kernel 之前，先写明这段时间花在哪里。它可能在 kernel 的周期里，也可能在 host、启动、路由，或每次调用都重新建立的描述符上。[怎么读一份 profile](how_to_read_a_profile.md) 里，`Waves Per SM` 接近 1 或不到 1 时，先看启动的 block 够不够，先不要改 kernel 内部。慢的几个尺寸先按原因分组：同一原因的放在一起改，原因不同的分开改。完成条件按每个尺寸分开写。几何平均可以掩盖一个仍然落后的尺寸。一次变快，要大于这一次运行测到的噪声，并且在事先写明的那些尺寸上仍然成立。
 
-先和参考实现逐个元素对比输出。做不到逐个对比时，把本次输出的全部分量合成一个数，再和一次已知正确的输出合成的数比较。这个数叫 checksum，常见做法是把所有元素相加。两个数不同，说明输出算错了，但看不出错在哪一个元素。答案正确之后，再看 Nsight Compute。四条原理说明报告里该问什么；计数器怎么读，见 [怎么读一份 profile](how_to_read_a_profile.md)。
+先和参考实现逐个元素对比输出。做不到逐个对比时，把本次输出的全部分量合成一个数，再和一次已知正确的输出合成的数比较。这个数叫 checksum，常见做法是把所有元素相加。两个数不同，说明输出算错了，但看不出错在哪一个元素。答案正确之后，再看 Nsight Compute。四条原理说明报告里该问什么；计数器怎么读，见 [怎么读一份 profile](how_to_read_a_profile.md)；打开 NCU 时对照的速查卡是 [NCU 速查](ncu_cheatsheet.md)。
 
 kernel 停住和单元空闲要分开记录。`phase` 和应当等待的相位不一致，或者 mbarrier 的到达计数错误，线程会一直等待，计时会显得特别慢。这是同步关系写错了。单元空闲指同步关系正确，但重叠不够，本该工作的单元停了下来。TMEM 或 shared memory 的布局错误时，输出会在没有报错的情况下算错。Flash Attention 的 rescaling 或 mask 错误时，输出是错的，计算单元的占用率仍然可以很高。同步关系的查法见 [调试 Warp-Specialized Kernels](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/appendix/debugging_warp_specialized.md)。
 

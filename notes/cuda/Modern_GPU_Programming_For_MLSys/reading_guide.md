@@ -1,6 +1,6 @@
 # 这本书重点看什么
 
-这是阅读顺序，不是章节摘录。怎么验收一次改动，写在 [如何学习写 kernel](how_to_learn_writing_kernels.md)。原书在 [中文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/index.md)（[英文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/en/index.md)）。
+这是阅读顺序，不是章节摘录。怎么验收一次改动，写在 [如何学习写 kernel](how_to_learn_writing_kernels.md)；从零开始按周走，见 [四周路线图](learning_path.md)；读 profile 的速查卡是 [NCU 速查](ncu_cheatsheet.md)。原书在 [中文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/zh/index.md)（[英文目录](../../../markdowns/books/Modern_GPU_Programming_For_MLSys/en/index.md)）。
 
 第三部分的 GEMM 阶梯，[tcgen05 for dummies](../cuda_blog/tcgen05_for_dummies/1_tma_and_mbarrier_for_dummies.md) 和 [Outperforming cuBLAS on B200](../cuda_blog/Outperforming_cuBLAS_on_B200/README.md) 已经有可运行的记录。那些章节用来对照，不必再做一份平行笔记。
 
