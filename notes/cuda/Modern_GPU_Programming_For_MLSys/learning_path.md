@@ -22,7 +22,7 @@
 
 **任务 1.1 跑通与对答案。** 写 vector add，再写朴素 matmul。不追求快。每个都和 torch 的对应实现逐元素对比，确认输出一致。
 
-**任务 1.2 计时。** 用 CUDA events 给 kernel 计时：warm-up 若干次，重复 20 次，取中位数；每次采样前刷一遍 L2。记录 kernel-only 时间，不含 host 分配与传输。
+**任务 1.2 计时。** 用 CUDA events 给 kernel 计时：warm-up 若干次，重复 20 次，取中位数；每次采样前刷一遍 L2。记录 kernel-only 时间，不含 host 分配与传输。可直接套用的骨架与判据见 [怎么给一个 kernel 计时](how_to_time_a_kernel.md)。
 
 **任务 1.3 算上限。** 对 vector add 算带宽上限（字节数 ÷ 带宽），对 matmul 算算力上限（FLOPs ÷ 峰值），并算出算术强度，和拐点比较。
 
@@ -116,6 +116,7 @@ X 是 60% 可以接受；若是 20%，要能判断问题出在没合并访存，
 
 | 文档 | 什么时候用 |
 |---|---|
+| [怎么给一个 kernel 计时](how_to_time_a_kernel.md) | 第 1 周，任务 1.2 的骨架与判据 |
 | [怎么画一张 roofline](how_to_draw_a_roofline.md) | 第 1 周，算上限与拐点 |
 | [怎么读一份 profile](how_to_read_a_profile.md) | 第 2 周及以后，读三个数 |
 | [NCU 速查](ncu_cheatsheet.md) | 第 2 周起，profile 时开着；含三次练习与 GUI 读法 |

@@ -6,7 +6,7 @@
 
 ## 开始之前
 
-一条原则：**NCU 只用来解释原因，比较性能用不带 profiler 的计时。** 它控制时钟、清 cache、可能重放 kernel，所以报告里的 `Duration` 不能拿来和别的实现比。
+一条原则：**NCU 只用来解释原因，比较性能用不带 profiler 的计时**（那套流程见 [怎么给一个 kernel 计时](how_to_time_a_kernel.md)）。 它控制时钟、清 cache、可能重放 kernel，所以报告里的 `Duration` 不能拿来和别的实现比。
 
 采集第一份报告（`basic` 就够）：
 
