@@ -6,7 +6,7 @@ Ximeng Liu1 Chenjie Wang1 Yufeng Li2 Yubin Wang2 Junwei Feng Zhuoheng Zhang Xiao
 
 Independent Researcher
 
-**Abstract.** Fine-grained Mixture-of-Experts (MoE) architectures improve model quality by activating more, narrower experts without increasing expert computation FLOPs. However, unchanged expert FLOPs mask a fundamental shift in the execution characteristics of MoE layers: activating more experts per token makes sparse communication nearly dense, a larger expert pool increases the cost of high-precision routing, and distributing the same computation across more, narrower experts increases activation traffic and temporary storage, reducing arithmetic intensity. These shifts call for rethinking the design of MoE training systems. We present FacetMoE, a training system designed for fine-grained MoE architectures. First, FacetMoE exploits diminishing communication sparsity to decouple token dispatch from routing using hardware-assisted AllGather and ReduceScatter, enabling communication to overlap with both router and expert computation. Second, it accelerates high-precision router computation on Tensor Cores through windowed accumulation and FP32 merging. Third, it redesigns MXFP8 expert computation to minimize memory traffic and storage through kernel fusion, shared FP8 representations, and on-chip activation replay. At the MoE layer level, FacetMoE achieves up to 2.50×2.50\times speedup over the fastest evaluated baseline while maintaining comparable numerical accuracy. At the end-to-end level, we evaluate FacetMoE through from-scratch training of FG-OLMoE on 8 GPUs and continued pretraining of the 120B-parameter Nemotron 3 Super on 64 GPUs. FacetMoE achieves up to 2.00×2.00\times the training throughput of Megatron-Core with BF16 All-to-All. Compared with MXFP8 HybridEP, FacetMoE completes both 1.05B-token training runs 1.38×1.38\times faster, with 22–54% lower peak device memory and comparable validation loss.
+**Abstract.** Fine-grained Mixture-of-Experts (MoE) architectures improve model quality by activating more, narrower experts without increasing expert computation FLOPs. However, unchanged expert FLOPs mask a fundamental shift in the execution characteristics of MoE layers: activating more experts per token makes sparse communication nearly dense, a larger expert pool increases the cost of high-precision routing, and distributing the same computation across more, narrower experts increases activation traffic and temporary storage, reducing arithmetic intensity. These shifts call for rethinking the design of MoE training systems. We present FacetMoE, a training system designed for fine-grained MoE architectures. First, FacetMoE exploits diminishing communication sparsity to decouple token dispatch from routing using hardware-assisted AllGather and ReduceScatter, enabling communication to overlap with both router and expert computation. Second, it accelerates high-precision router computation on Tensor Cores through windowed accumulation and FP32 merging. Third, it redesigns MXFP8 expert computation to minimize memory traffic and storage through kernel fusion, shared FP8 representations, and on-chip activation replay. At the MoE layer level, FacetMoE achieves up to 2.50× speedup over the fastest evaluated baseline while maintaining comparable numerical accuracy. At the end-to-end level, we evaluate FacetMoE through from-scratch training of FG-OLMoE on 8 GPUs and continued pretraining of the 120B-parameter Nemotron 3 Super on 64 GPUs. FacetMoE achieves up to 2.00× the training throughput of Megatron-Core with BF16 All-to-All. Compared with MXFP8 HybridEP, FacetMoE completes both 1.05B-token training runs 1.38× faster, with 22–54% lower peak device memory and comparable validation loss.
 
 ## 1. Introduction
 
@@ -30,7 +30,7 @@ In this paper, we present **FacetMoE**, an efficient training system designed fo
 
 **IO-efficient MXFP8 expert computation.** We redesign the MXFP8 expert computation pipeline to minimize redundant data movement and storage. We fuse activation and quantization with grouped GEMMs and gather routed FP8 operands on demand, avoiding intermediate tensor materialization. We further introduce shared FP8 representations that allow weights and activation gradients to be reused across GEMMs with different reduction axes. Finally, through careful management of on-chip accumulator capacity, we fuse activation replay with backward computation, eliminating the intermediate materialization of replayed activations under activation checkpointing.
 
-We evaluate FacetMoE at three levels: individual components, the complete distributed MoE layer, and end-to-end model training. At the component level, FacetMoE outperforms NCCL All-to-Allv, DeepEP v2, and HybridEP at Top-32, reducing pure activation dispatch latency by 16–39%, complete GEMM-ready dispatch latency by 10–38%, and combine latency by 25–67%. Its high-precision router achieves up to 3.38×3.38\times speedup over CUDA Core FP32, while reducing the numerical errors of router logits and weight gradients by factors of $5.7$ and $2.6$, respectively, in our main configuration. Its MXFP8 expert computation achieves $1.34$–2.07×2.07\times and $1.22$–1.36×1.36\times training-step speedups over Transformer Engine and QuACK++, respectively, and reduces backward peak memory by 26–52% compared with QuACK++ across five public-model configurations. At the MoE layer level, integrating the three designs yields a 2.22×2.22\times speedup over the fastest evaluated baseline in our main configuration. Notably, the speedup over this baseline increases from 1.19×1.19\times at Top-8 to 2.50×2.50\times at Top-64, demonstrating the growing benefits of FacetMoE as more experts are activated per token. FacetMoE also achieves the lowest peak allocator memory across all evaluated configurations while maintaining numerical accuracy comparable to existing MXFP8 implementations. For end-to-end evaluation, we train FG-OLMoE from scratch on 8 GPUs and continue pretraining Nemotron 3 Super, a 120B-parameter model, on 64 GPUs, processing 1.05B training tokens per model. Compared with Megatron-Core using BF16 All-to-All, FacetMoE completes training 1.94×1.94\times and 1.34×1.34\times faster on FG-OLMoE and Nemotron 3 Super while reducing peak device memory by 66% and 17%, respectively. Compared with MXFP8 HybridEP, FacetMoE completes both training runs 1.38×1.38\times faster while reducing peak device memory by 54% and 22%, respectively, and achieving comparable validation loss.
+We evaluate FacetMoE at three levels: individual components, the complete distributed MoE layer, and end-to-end model training. At the component level, FacetMoE outperforms NCCL All-to-Allv, DeepEP v2, and HybridEP at Top-32, reducing pure activation dispatch latency by 16–39%, complete GEMM-ready dispatch latency by 10–38%, and combine latency by 25–67%. Its high-precision router achieves up to 3.38× speedup over CUDA Core FP32, while reducing the numerical errors of router logits and weight gradients by factors of $5.7$ and $2.6$, respectively, in our main configuration. Its MXFP8 expert computation achieves $1.34$–2.07× and $1.22$–1.36× training-step speedups over Transformer Engine and QuACK++, respectively, and reduces backward peak memory by 26–52% compared with QuACK++ across five public-model configurations. At the MoE layer level, integrating the three designs yields a 2.22× speedup over the fastest evaluated baseline in our main configuration. Notably, the speedup over this baseline increases from 1.19× at Top-8 to 2.50× at Top-64, demonstrating the growing benefits of FacetMoE as more experts are activated per token. FacetMoE also achieves the lowest peak allocator memory across all evaluated configurations while maintaining numerical accuracy comparable to existing MXFP8 implementations. For end-to-end evaluation, we train FG-OLMoE from scratch on 8 GPUs and continue pretraining Nemotron 3 Super, a 120B-parameter model, on 64 GPUs, processing 1.05B training tokens per model. Compared with Megatron-Core using BF16 All-to-All, FacetMoE completes training 1.94× and 1.34× faster on FG-OLMoE and Nemotron 3 Super while reducing peak device memory by 66% and 17%, respectively. Compared with MXFP8 HybridEP, FacetMoE completes both training runs 1.38× faster while reducing peak device memory by 54% and 22%, respectively, and achieving comparable validation loss.
 
 ## 2. Background and Motivation
 
@@ -52,7 +52,16 @@ However, despite its modeling benefits, fine-grained MoE scaling changes the com
 
 In expert-parallel MoE training, token activations are dispatched to the GPUs hosting their selected experts, and the computed outputs are subsequently returned to their original GPUs ([Zhang et al., 2025](#bib.bib41); [Skiadopoulos et al., 2026](#bib.bib34)). This process is commonly implemented using All-to-Allv, which determines token destinations based on routing decisions. Studies of distributed MoE training identify these token exchanges as a major communication bottleneck ([Liu et al., 2025](#bib.bib17); [Liao et al., 2025](#bib.bib16)). However, as fine-grained MoE activates more experts per token, AllGather becomes a potential alternative.
 
-To compare their communication volumes, consider $T$ tokens of hidden dimension $d$ distributed across $P$ GPUs, with $E/P$ experts per GPU. We focus on the forward token dispatch. All-to-Allv sends each token only once to each remote GPU hosting at least one of its selected experts, whereas AllGather distributes all tokens to every GPU. Assuming uniform routing without replacement, their expected communication volumes are Their ratio is therefore 
+To compare their communication volumes, consider $T$ tokens of hidden dimension $d$ distributed across $P$ GPUs, with $E/P$ experts per GPU. We focus on the forward token dispatch. All-to-Allv sends each token only once to each remote GPU hosting at least one of its selected experts, whereas AllGather distributes all tokens to every GPU. Assuming uniform routing without replacement, their expected communication volumes are
+
+$$
+\begin{aligned}
+\mathbb{E}[V_{\mathrm{A2Av}}] &= Td(P-1)\left(1-\frac{\binom{E-E/P}{K}}{\binom{E}{K}}\right), \\
+V_{\mathrm{AG}} &= Td(P-1).
+\end{aligned}
+$$
+
+ <span>(2)</span> Their ratio is therefore 
 
 $$
 \frac{\mathbb{E}[V_{\mathrm{A2Av}}]}{V_{\mathrm{AG}}}=1-\frac{\binom{E-E/P}{K}}{\binom{E}{K}}.
@@ -84,7 +93,30 @@ After token dispatch, each expert processes its assigned tokens through a feed-f
 
 For an expert $e$ receiving $T_{e}$ tokens, let $X_{\pi,e}\in\mathbb{R}^{T_{e}\times d}$ denote its gathered input activations. The forward computation for a SwiGLU expert ([Shazeer, 2020](#bib.bib32)) consists of
 
+$$
+\begin{aligned}
+H_{e} &= \text{up-projection}(X_{\pi,e}) = X_{\pi,e}W_{1,e}:\mathbb{R}^{T_{e}\times d}\rightarrow\mathbb{R}^{T_{e}\times 2n}, \\
+A_{e} &= \text{SwiGLU}(H_{e}):\mathbb{R}^{T_{e}\times 2n}\rightarrow\mathbb{R}^{T_{e}\times n}, \\
+Y_{e} &= \text{down-projection}(A_{e}) = A_{e}W_{2,e}:\mathbb{R}^{T_{e}\times n}\rightarrow\mathbb{R}^{T_{e}\times d}.
+\end{aligned}
+$$
+
+ <span>(5)</span>
+
 In backward, let $S_{e}$ denote the routing scores and let $dO_{\pi,e}$ denote the gathered upstream gradients. We define $A^{\prime}_{e}=S_{e}\odot A_{e}$, where $\odot$ denotes row-wise scaling. The backward computation consists of
+
+$$
+\begin{aligned}
+dA^{\prime}_{e} &= \text{down-proj. act. grad.}(dO_{\pi,e}) = dO_{\pi,e}W_{2,e}^{\top}, \\
+dA_{e} &= \text{score scaling}(dA^{\prime}_{e}) = S_{e}\odot dA^{\prime}_{e}, \\
+dH_{e} &= \text{SwiGLU backward}(H_{e},dA_{e}), \\
+dW_{2,e} &= \text{down-proj. weight grad.}(A^{\prime}_{e},dO_{\pi,e}) = (A^{\prime}_{e})^{\top}dO_{\pi,e}, \\
+dX_{\pi,e} &= \text{up-proj. input grad.}(dH_{e}) = dH_{e}W_{1,e}^{\top}, \\
+dW_{1,e} &= \text{up-proj. weight grad.}(X_{\pi,e},dH_{e}) = X_{\pi,e}^{\top}dH_{e}.
+\end{aligned}
+$$
+
+ <span>(6)</span>
 
 We use the forward pass to illustrate how expert granularity and numerical precision affect arithmetic intensity. The up and down projections require $4T_{e}nd$ and $2T_{e}nd$ FLOPs, respectively. Let $b$ denote the storage bytes per element for expert weights and intermediate activations, with $b=2$ for BF16 and approximately $b=1$ for FP8. Assuming BF16 expert inputs and outputs, and ignoring the HBM traffic of $H_{e}$ and quantization overhead, the total memory traffic is 
 
@@ -136,7 +168,7 @@ For combine, every GPU stores its locally aggregated expert outputs in the same 
 
 To address both issues, we partition tokens into fixed-size chunks and pipeline their communication and computation using two sets of symmetric-memory buffers. While the computation stream processes chunk $c$ using one buffer set, the communication stream performs ReduceScatter for chunk $c-1$ and AllGather for chunk $c+1$ using the other set. Adjacent chunks alternate between the two buffer sets, as illustrated in Figure 1.
 
-<a id="fig-1"></a>![Double-buffered chunk pipeline. While one buffer set serves the expert GEMMs for chunk $c$, the other serves ReduceScatter for chunk $c-1$ and AllGath](2612.12992v1/communication-pipeline.svg)
+<a id="fig-1"></a>![Double-buffered chunk pipeline. While one buffer set serves the expert GEMMs for chunk $c$, the other serves ReduceScatter for chunk $c-1$ and AllGath](https://arxiv.org/html/2612.12992v1/communication-pipeline.svg)
 
 **Figure 1**: Double-buffered chunk pipeline. While one buffer set serves the expert GEMMs for chunk $c$, the other serves ReduceScatter for chunk $c-1$ and AllGather for chunk $c+1$. Bold labels and arrows trace chunk $c$.Two lanes show compute and communication across three consecutive time slots. The compute stream alternates between buffer sets B, A, and B. In each slot, the communication stream uses the other set to combine the previous chunk and dispatch the next chunk. Arrows trace the center chunk from AllGather to expert GEMMs and then ReduceScatter.
 
@@ -146,37 +178,56 @@ Let $L$ denote the maximum number of input tokens per GPU and $C$ the chunk size
 
 We accelerate router computation using Tensor Cores while preserving the numerical accuracy required for routing. Router training involves three GEMMs: one in forward and two in backward.
 
-Recall that $X\in\mathbb{R}^{T\times d}$ denotes the input tokens and $W_{r}\in\mathbb{R}^{E\times d}$ denotes the router weights. The forward projection computes the logits $Z\in\mathbb{R}^{T\times E}$, from which the router selects the Top-$K$ experts and computes their routing scores. During backward, the gradient $dS$ of the routing scores is propagated through the score function to obtain the logit gradient $dZ\in\mathbb{R}^{T\times E}$, treating the discrete expert selections as fixed. The three GEMMs are Here, $dW_{r}\in\mathbb{R}^{E\times d}$ is the router weight gradient, and $dX_{\mathrm{router}}\in\mathbb{R}^{T\times d}$ is the router’s contribution to the input gradient.
+Recall that $X\in\mathbb{R}^{T\times d}$ denotes the input tokens and $W_{r}\in\mathbb{R}^{E\times d}$ denotes the router weights. The forward projection computes the logits $Z\in\mathbb{R}^{T\times E}$, from which the router selects the Top-$K$ experts and computes their routing scores. During backward, the gradient $dS$ of the routing scores is propagated through the score function to obtain the logit gradient $dZ\in\mathbb{R}^{T\times E}$, treating the discrete expert selections as fixed. The three GEMMs are
+
+$$
+\begin{aligned}
+Z &= \text{router-projection}(X) = XW_{r}^{\top}, \\
+dW_{r} &= \text{weight-gradient}(dZ,X) = dZ^{\top}X, \\
+dX_{\mathrm{router}} &= \text{input-gradient}(dZ,W_{r}) = dZW_{r}.
+\end{aligned}
+$$
+
+ <span>(9)</span> Here, $dW_{r}\in\mathbb{R}^{E\times d}$ is the router weight gradient, and $dX_{\mathrm{router}}\in\mathbb{R}^{T\times d}$ is the router’s contribution to the input gradient.
 
 The input $X$ is stored in BF16, whereas $W_{r}$ and $dZ$ are stored in FP32. Consequently, the forward and weight-gradient GEMMs each have one FP32 operand, while the input-gradient GEMM has two. Directly computing these products in FP32 incurs substantial overhead on CUDA cores. We instead decompose FP32 operands into BF16 components to enable Tensor Core computation, and use windowed accumulation to control numerical errors along the reduction dimension.
 
 <a id="alg-1"></a>**Algorithm 1**: Router forward GEMM with windowed accumulation.
 
-```text
-Input: $X$ (BF16), $W_{\mathrm{r}}$ (FP32), window size $w$
-Output: $Z$ (FP32)
-foreach output tile $\tau$ in parallel do
-$R\leftarrow 0$; // FP32 running sum
-$J\leftarrow\lceil d/w\rceil$;
-for $j\leftarrow 0$ to $J-1$ do
-$\beta\leftarrow j\bmod 2$;
-// Decompose FP32 weights into three BF16 components
-$(W_{j}^{\mathrm{hi}},W_{j}^{\mathrm{mid}},W_{j}^{\mathrm{lo}})\leftarrow\operatorname{BF16Split}(W_{\mathrm{r},\tau,j})$;
-// Three accumulators in the tensor buffer
-$C_{\beta}\leftarrow\operatorname{AsyncMMA3}(X_{\tau,j},W_{j}^{\mathrm{hi}},W_{j}^{\mathrm{mid}},W_{j}^{\mathrm{lo}})$;
-if $j>0$ then
-// Overlap current MMA with previous readback
-$R\leftarrow R+\operatorname{ReadMerge}(C_{1-\beta})$;
-// Read and merge the final window
-$R\leftarrow R+\operatorname{ReadMerge}(C_{(J-1)\bmod 2})$;
-$Z_{\tau}\leftarrow\operatorname{store}(R)$;
-```
+> **Input:** $X$ (BF16), $W_{\mathrm{r}}$ (FP32), window size $w$  
+> **Output:** $Z$ (FP32)  
+> **foreach** *output tile* $\tau$ **in parallel do**
+> > $R \leftarrow 0$; &emsp; <span style="color: gray">// FP32 running sum</span>  
+> > $J \leftarrow \lceil d/w \rceil$;  
+> > **for** $j \leftarrow 0$ **to** $J - 1$ **do**
+> > > $\beta \leftarrow j \bmod 2$;  
+> > > <span style="color: gray">// Decompose FP32 weights into three BF16 components</span>  
+> > > $(W_{j}^{\mathrm{hi}}, W_{j}^{\mathrm{mid}}, W_{j}^{\mathrm{lo}}) \leftarrow \operatorname{BF16Split}(W_{\mathrm{r},\tau,j})$;  
+> > > <span style="color: gray">// Three accumulators in the tensor buffer</span>  
+> > > $C_{\beta} \leftarrow \operatorname{AsyncMMA3}(X_{\tau,j}, W_{j}^{\mathrm{hi}}, W_{j}^{\mathrm{mid}}, W_{j}^{\mathrm{lo}})$;  
+> > > **if** $j > 0$ **then**
+> > > > <span style="color: gray">// Overlap current MMA with previous readback</span>  
+> > > > $R \leftarrow R + \operatorname{ReadMerge}(C_{1-\beta})$;
+> >
+> > <span style="color: gray">// Read and merge the final window</span>  
+> > $R \leftarrow R + \operatorname{ReadMerge}(C_{(J-1)\bmod 2})$;  
+> > $Z_{\tau} \leftarrow \operatorname{store}(R)$;
 
-<a id="fig-2"></a>![Overview of our MXFP8 expert layer. The figure illustrates the forward and backward dataflows, highlighting fused computation, shared FP8 representati](2612.12992v1/workflow.svg)
+<a id="fig-2"></a>![Overview of our MXFP8 expert layer. The figure illustrates the forward and backward dataflows, highlighting fused computation, shared FP8 representati](https://arxiv.org/html/2612.12992v1/workflow.svg)
 
 **Figure 2**: Overview of our MXFP8 expert layer. The figure illustrates the forward and backward dataflows, highlighting fused computation, shared FP8 representations, and fused activation replay.Flow diagram of the forward and the backward pass of the expert layer under a one-line legend: kernels as frames, the tensors between them marked by type.
 
-**Three BF16 values represent one FP32 value exactly.** Intuitively, an FP32 value has 24 significant bits and a BF16 value has 8, so three BF16 values can carry one FP32 value. Following Henry et al. ([Henry et al., 2019](#bib.bib12)), we take the BF16 rounding of an FP32 value $v$ and then the BF16 roundings of two successive residuals, so that, barring underflow, $v=v^{\mathrm{hi}}+v^{\mathrm{mid}}+v^{\mathrm{lo}}$. The decomposition is therefore a mathematically equivalent rewriting of $v$, not an approximation: it loses no bit of precision. We decompose every element of the two FP32 operands, $W_{\mathrm{r}}$ and $dZ$, in this way: $W_{\mathrm{r}}$ before each forward GEMM and $dZ$ before each weight-gradient GEMM in backward. A GEMM with one FP32 operand then becomes the sum of three BF16 GEMMs (BF16$\times$3), 
+**Three BF16 values represent one FP32 value exactly.** Intuitively, an FP32 value has 24 significant bits and a BF16 value has 8, so three BF16 values can carry one FP32 value. Following Henry et al. ([Henry et al., 2019](#bib.bib12)), we take the BF16 rounding of an FP32 value $v$ and then the BF16 roundings of two successive residuals,
+
+$$
+\begin{aligned}
+v^{\mathrm{hi}} &= \operatorname{bf16}(v), \\
+v^{\mathrm{mid}} &= \operatorname{bf16}\bigl(v-v^{\mathrm{hi}}\bigr), \\
+v^{\mathrm{lo}} &= \operatorname{bf16}\bigl(v-v^{\mathrm{hi}}-v^{\mathrm{mid}}\bigr),
+\end{aligned}
+$$
+
+ <span>(10)</span> so that, barring underflow, $v=v^{\mathrm{hi}}+v^{\mathrm{mid}}+v^{\mathrm{lo}}$. The decomposition is therefore a mathematically equivalent rewriting of $v$, not an approximation: it loses no bit of precision. We decompose every element of the two FP32 operands, $W_{\mathrm{r}}$ and $dZ$, in this way: $W_{\mathrm{r}}$ before each forward GEMM and $dZ$ before each weight-gradient GEMM in backward. A GEMM with one FP32 operand then becomes the sum of three BF16 GEMMs (BF16$\times$3), 
 
 $$
 XW_{\mathrm{r}}^{\top}=X\bigl(W_{\mathrm{r}}^{\mathrm{hi}}\bigr)^{\top}+X\bigl(W_{\mathrm{r}}^{\mathrm{mid}}\bigr)^{\top}+X\bigl(W_{\mathrm{r}}^{\mathrm{lo}}\bigr)^{\top},
@@ -184,13 +235,41 @@ $$
 
  <span>(11)</span> and a GEMM with two FP32 operands becomes the sum of nine (BF16$\times$9).
 
-**The rewriting is exact, but Tensor Core accumulation is not.** Tensor Core accumulation can discard low-order bits through truncation toward zero ([Fasi et al., 2021](#bib.bib8)). To illustrate the resulting error, consider a dot product $s=\sum_{i=1}^{L}p_{i}$, where $p_{i}=a_{i}b_{i}$. Let $\mathcal{T}$ model truncation of the running sum. Starting from $\hat{s}_{0}=0$, the accumulation follows For nonnegative products, each $\epsilon_{i}$ is nonnegative, so truncation errors accumulate rather than cancel, biasing the result toward zero. With mixed-sign products, cancellation is possible but not guaranteed.
+**The rewriting is exact, but Tensor Core accumulation is not.** Tensor Core accumulation can discard low-order bits through truncation toward zero ([Fasi et al., 2021](#bib.bib8)). To illustrate the resulting error, consider a dot product $s=\sum_{i=1}^{L}p_{i}$, where $p_{i}=a_{i}b_{i}$. Let $\mathcal{T}$ model truncation of the running sum. Starting from $\hat{s}_{0}=0$, the accumulation follows
+
+$$
+\begin{aligned}
+\hat{s}_{i} &= \mathcal{T}(\hat{s}_{i-1}+p_{i}), \\
+\epsilon_{i} &= \hat{s}_{i-1}+p_{i}-\hat{s}_{i}, \\
+\epsilon_{\mathrm{full}} &= s-\hat{s}_{L}=\sum_{i=1}^{L}\epsilon_{i}.
+\end{aligned}
+$$
+
+ <span>(12)</span> For nonnegative products, each $\epsilon_{i}$ is nonnegative, so truncation errors accumulate rather than cancel, biasing the result toward zero. With mixed-sign products, cancellation is possible but not guaranteed.
 
 Whether this error matters depends on how the result is used. The router logits $Z$ feed the discrete Top-$K$ selection, where small errors can change the selected experts. The weight gradient $dW_{\mathrm{r}}$ updates FP32 weights, so accumulation errors can propagate across training steps. Both therefore require additional control of Tensor Core accumulation. In contrast, $dX_{\mathrm{router}}$ is written in BF16, matching the format of $X$. Since BF16 output rounding dominates the measured error for this gradient, we use cuBLAS’s BF16$\times$9 GEMM ([NVIDIA, 2026a](#bib.bib21)).
 
-**Windowed accumulation for the router logits and weight gradient.** To mitigate accumulated truncation errors, we divide the reduction into $J=\lceil L/w\rceil$ windows of at most $w$ elements and merge their partial sums in FP32. Let $s_{j}$ be the exact sum of window $j$, and $\hat{s}_{j}$ its Tensor Core accumulation result, computed using the same truncation model with a fresh accumulator. The windowed result is $\hat{s}_{\mathrm{win}}=\operatorname{fl}_{32}(\sum_{j=1}^{J}\hat{s}_{j})$. Its error can be decomposed as The first term captures Tensor Core truncation within each window, while the second captures FP32 rounding during the merging of partial sums.
+**Windowed accumulation for the router logits and weight gradient.** To mitigate accumulated truncation errors, we divide the reduction into $J=\lceil L/w\rceil$ windows of at most $w$ elements and merge their partial sums in FP32. Let $s_{j}$ be the exact sum of window $j$, and $\hat{s}_{j}$ its Tensor Core accumulation result, computed using the same truncation model with a fresh accumulator. The windowed result is $\hat{s}_{\mathrm{win}}=\operatorname{fl}_{32}(\sum_{j=1}^{J}\hat{s}_{j})$. Its error can be decomposed as
 
-To quantify these errors, we adopt a simplified relative-error model and apply the standard floating-point accumulation bounds ([Higham, 2002](#bib.bib13)). Let $u_{\mathrm{TC}}$ and $u_{32}$ denote the per-operation relative-error bounds for Tensor Core accumulation and FP32 addition, respectively. The errors of unwindowed and windowed accumulation are bounded by where $M=\sum_{i=1}^{L}|p_{i}|$ and $\gamma_{k}(u)=ku/(1-ku)$. Since $u_{32}\ll u_{\mathrm{TC}}$, windowed accumulation replaces a long low-precision reduction of length $L$ with shorter reductions of length at most $w$, at the cost of a much smaller FP32 merging error.
+$$
+\begin{aligned}
+\epsilon_{\mathrm{win}} &= s-\hat{s}_{\mathrm{win}} \\
+&= \sum_{j=1}^{J}(s_{j}-\hat{s}_{j})+\left(\sum_{j=1}^{J}\hat{s}_{j}-\hat{s}_{\mathrm{win}}\right).
+\end{aligned}
+$$
+
+ <span>(13)</span> The first term captures Tensor Core truncation within each window, while the second captures FP32 rounding during the merging of partial sums.
+
+To quantify these errors, we adopt a simplified relative-error model and apply the standard floating-point accumulation bounds ([Higham, 2002](#bib.bib13)). Let $u_{\mathrm{TC}}$ and $u_{32}$ denote the per-operation relative-error bounds for Tensor Core accumulation and FP32 addition, respectively. The errors of unwindowed and windowed accumulation are bounded by
+
+$$
+\begin{aligned}
+|\epsilon_{\mathrm{full}}| &\leq \gamma_{L}(u_{\mathrm{TC}})M, \\
+|\epsilon_{\mathrm{win}}| &\leq \left[\gamma_{w}(u_{\mathrm{TC}})+(1+\gamma_{w}(u_{\mathrm{TC}}))\gamma_{J-1}(u_{32})\right]M,
+\end{aligned}
+$$
+
+ <span>(14)</span> where $M=\sum_{i=1}^{L}|p_{i}|$ and $\gamma_{k}(u)=ku/(1-ku)$. Since $u_{32}\ll u_{\mathrm{TC}}$, windowed accumulation replaces a long low-precision reduction of length $L$ with shorter reductions of length at most $w$, at the cost of a much smaller FP32 merging error.
 
 We implement this windowed reduction on Tensor Cores using a dedicated on-chip tensor buffer for partial sums. For $Z$ and $dW_{\mathrm{r}}$, we partition the reduction along the feature and token dimensions, respectively, with $w=128$. Within each window, the three BF16 GEMMs use separate accumulators in the tensor buffer. This prevents the leading component from overwhelming lower-order contributions. Their partial sums are then read into registers and merged into an FP32 running total using round-to-nearest-even addition. After the final window, the completed output tile is written to HBM in FP32.
 
@@ -208,20 +287,19 @@ As discussed in §2.3, fine-grained MoE reduces the arithmetic intensity of expe
 
 <a id="alg-2"></a>**Algorithm 2**: Fused MXFP8 expert forward pass.
 
-```text
-Input: ${\color[rgb]{0.1367,0.4102,0.7109}X}$, routing mask $\pi$, scores $S$, and prequantized weights ${\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{1}}$, ${\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{2}}$ with scales
-Output: MoE output ${\color[rgb]{0.1367,0.4102,0.7109}O}$
-Blue: HBM-resident  Green: tensor buffer and registers
-$({\color[rgb]{0.1367,0.4102,0.7109}\widehat{X}},{\color[rgb]{0.1367,0.4102,0.7109}s_{X}})\leftarrow Q_{\mathrm{feat}}({\color[rgb]{0.1367,0.4102,0.7109}X})$; // token order
-${\color[rgb]{0.1367,0.4102,0.7109}s_{X,\pi}}\leftarrow\operatorname{Gather}({\color[rgb]{0.1367,0.4102,0.7109}s_{X}},\pi)$; // scales only
-foreach expert $e$ in parallel do
-${\color[rgb]{0.0781,0.5352,0.332}\widehat{X}_{e}}\leftarrow\operatorname{GatherOnLoad}({\color[rgb]{0.1367,0.4102,0.7109}\widehat{X}},\pi_{e})$;
-${\color[rgb]{0.0781,0.5352,0.332}H_{e}}\leftarrow\operatorname{GEMM}({\color[rgb]{0.0781,0.5352,0.332}\widehat{X}_{e}},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{1,e}})$;
-$({\color[rgb]{0.1367,0.4102,0.7109}\widehat{A}_{e}},{\color[rgb]{0.1367,0.4102,0.7109}s_{A,e}})\leftarrow Q_{\mathrm{feat}}(\operatorname{SwiGLU}({\color[rgb]{0.0781,0.5352,0.332}H_{e}}))$;
-// Shared kernel keeps ${\color[rgb]{0.0781,0.5352,0.332}H_{e}}$ and BF16 ${\color[rgb]{0.0781,0.5352,0.332}A_{e}}$ on-chip
-${\color[rgb]{0.1367,0.4102,0.7109}Y_{e}}\leftarrow\operatorname{GEMM}({\color[rgb]{0.1367,0.4102,0.7109}\widehat{A}_{e}},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{2,e}})$;
-Ot←∑e:πt,e=1St,eYe,t{\color[rgb]{0.1367,0.4102,0.7109}O_{t}}\leftarrow\displaystyle\sum_{e:\pi_{t,e}=1}S_{t,e}\,{\color[rgb]{0.1367,0.4102,0.7109}Y_{e,t}};
-```
+> **Input:** ${\color{#2369b5}X}$, routing mask $\pi$, scores $S$, and prequantized weights ${\color{#2369b5}\widehat{W}_{1}}$, ${\color{#2369b5}\widehat{W}_{2}}$ with scales  
+> **Output:** MoE output ${\color{#2369b5}O}$  
+> <span style="color: #2369b5">Blue: HBM-resident</span> &emsp; <span style="color: #148855">Green: tensor buffer and registers</span>  
+> $({\color{#2369b5}\widehat{X}},{\color{#2369b5}s_{X}})\leftarrow Q_{\mathrm{feat}}({\color{#2369b5}X})$; &emsp; <span style="color: gray">// token order</span>  
+> ${\color{#2369b5}s_{X,\pi}}\leftarrow\operatorname{Gather}({\color{#2369b5}s_{X}},\pi)$; &emsp; <span style="color: gray">// scales only</span>  
+> **foreach** *expert* $e$ **in parallel do**
+> > ${\color{#148855}\widehat{X}_{e}}\leftarrow\operatorname{GatherOnLoad}({\color{#2369b5}\widehat{X}},\pi_{e})$;  
+> > ${\color{#148855}H_{e}}\leftarrow\operatorname{GEMM}({\color{#148855}\widehat{X}_{e}},{\color{#2369b5}\widehat{W}_{1,e}})$;  
+> > $({\color{#2369b5}\widehat{A}_{e}},{\color{#2369b5}s_{A,e}})\leftarrow Q_{\mathrm{feat}}(\operatorname{SwiGLU}({\color{#148855}H_{e}}))$;  
+> > <span style="color: gray">// Shared kernel keeps</span> ${\color{#148855}H_{e}}$ <span style="color: gray">and BF16</span> ${\color{#148855}A_{e}}$ <span style="color: gray">on-chip</span>  
+> > ${\color{#2369b5}Y_{e}}\leftarrow\operatorname{GEMM}({\color{#2369b5}\widehat{A}_{e}},{\color{#2369b5}\widehat{W}_{2,e}})$;
+>
+> ${\color{#2369b5}O_{t}}\leftarrow\displaystyle\sum_{e:\pi_{t,e}=1}S_{t,e}\,{\color{#2369b5}Y_{e,t}}$;
 
 To illustrate the traffic reduction, materializing a BF16 tensor $V$ between two kernels requires one HBM write and one read, or $2b_{16}|V|$ bytes, where $b_{16}=2$ bytes per element. Since $A$ has $Nn=TKn$ elements, eliminating its intermediate BF16 materialization avoids approximately 
 
@@ -233,9 +311,11 @@ $$
 
 *Routing-aware operand preparation.* Figure 3 illustrates the second technique by comparing two ways to prepare FP8 operands. Explicit gather materializes an expert-ordered FP8 payload in HBM (Figure 3(a)). For feature-reduction GEMMs, we instead quantize $X$ and $dO$ once in their original token order. The grouped GEMMs gather the required FP8 rows according to $\pi$ as they load their operands (Figure 3(b)). Only the much smaller scale tables are rearranged per expert beforehand. This avoids materializing an additional $N\times d$ expert-ordered FP8 payload. In contrast, weight-gradient GEMMs reduce along the routed-token dimension, so their $X_{\pi}$ and $dO_{\pi}$ operands are separately gathered and quantized along that axis.
 
-<a id="fig-3"></a>**Figure 3**: FP8 operand preparation for feature-reduction GEMMs. Both paths read $TK$ routed rows. Gathering on load avoids the additional $TKd$-element FP8 write to HBM.Two stacked subfigures compare explicit FP8 gather and gather on load for three tokens routed to two experts each. The first writes six expert-ordered FP8 rows to HBM. The second keeps three token-order FP8 rows, gathers the scales ahead of time, and fetches the same six routed rows inside the grouped GEMM.
+<a id="fig-3"></a>![Figure 3: FP8 operand preparation for feature-reduction GEMMs](../../imgs/facetmoe/fig3.png)
 
-<a id="fig-4"></a>![One $32\times 32$ block of a weight.One block of a weight drawn three times: twice cut into stripes, along either axis, each with its row of 32 scales](2612.12992v1/payload.svg)
+**Figure 3**: FP8 operand preparation for feature-reduction GEMMs. Both paths read $TK$ routed rows. Gathering on load avoids the additional $TKd$-element FP8 write to HBM.Two stacked subfigures compare explicit FP8 gather and gather on load for three tokens routed to two experts each. The first writes six expert-ordered FP8 rows to HBM. The second keeps three token-order FP8 rows, gathers the scales ahead of time, and fetches the same six routed rows inside the grouped GEMM.
+
+<a id="fig-4"></a>![One $32\times 32$ block of a weight.One block of a weight drawn three times: twice cut into stripes, along either axis, each with its row of 32 scales](https://arxiv.org/html/2612.12992v1/payload.svg)
 
 **Figure 4**: One $32\times 32$ block of a weight.One block of a weight drawn three times: twice cut into stripes, along either axis, each with its row of 32 scales and its own product; once whole, read by both products, with its one scale drawn beside each.
 
@@ -251,7 +331,9 @@ $$
 
  <span>(16)</span> where $b_{8}=1$ byte per FP8 element and scale metadata is excluded. For example, with $E=512$, $d=2048$, and $n=1280$, eliminating the second FP8 copy of $W_{1}$ alone saves $2.5$ GiB. Besides reducing storage, sharing FP8 payloads avoids redundant quantization and associated HBM traffic. The trade-off is a coarser scaling granularity, whose numerical impact we evaluate in §4.4.3.
 
-<a id="fig-5"></a>**Figure 5**: Tensor buffer scheduling in fused activation replay. The tensor buffer has separate regions for replay and activation-gradient GEMMs. Moving replayed preactivations into registers frees the replay region for reuse. The activation-gradient region stays occupied until the epilogue consumes $dA^{\prime}$, delaying the next activation-gradient GEMM.Five timeline lanes show HBM prefetch, the replay and activation-gradient regions of the tensor buffer, the register epilogue, and HBM stores. Three guides mark the transfer of the first replay tile to registers, the start of the epilogue when the activation gradient is ready, and the release of the activation-gradient region after the epilogue. Downward arrows show both replay tiles moving to registers. The first tile stays in registers until the first epilogue tile uses it. Two thin arrows show the corresponding activation-gradient slices feeding the two epilogue tiles. The second replay overlaps the first epilogue tile, and the next work unit's replay overlaps the second. Its activation-gradient GEMM waits for the epilogue to consume the current gradient. Each epilogue tile writes its quantized outputs to HBM, and the accumulated partial score gradient is stored after the second tile.
+<a id="fig-5"></a>![Figure 5: Tensor buffer scheduling in fused activation replay](../../imgs/facetmoe/fig5.png)
+
+**Figure 5**: Tensor buffer scheduling in fused activation replay. The tensor buffer has separate regions for replay and activation-gradient GEMMs. Moving replayed preactivations into registers frees the replay region for reuse. The activation-gradient region stays occupied until the epilogue consumes $dA^{\prime}$, delaying the next activation-gradient GEMM.Five timeline lanes show HBM prefetch, the replay and activation-gradient regions of the tensor buffer, the register epilogue, and HBM stores. Three guides mark the transfer of the first replay tile to registers, the start of the epilogue when the activation gradient is ready, and the release of the activation-gradient region after the epilogue. Downward arrows show both replay tiles moving to registers. The first tile stays in registers until the first epilogue tile uses it. Two thin arrows show the corresponding activation-gradient slices feeding the two epilogue tiles. The second replay overlaps the first epilogue tile, and the next work unit's replay overlaps the second. Its activation-gradient GEMM waits for the epilogue to consume the current gradient. Each epilogue tile writes its quantized outputs to HBM, and the accumulated partial score gradient is stored after the second tile.
 
 **Fused activation replay.** Beyond the preceding two optimizations, we introduce an additional optimization for training with activation checkpointing. Under activation checkpointing, the preactivation $H_{e}$ is not retained from the forward pass but must be recomputed for SwiGLU backward. Existing implementations perform this replay using a separate up-projection GEMM, write the resulting $H_{e}$ to HBM in BF16, and read it back during SwiGLU backward. This introduces additional HBM traffic even when the activation-gradient GEMM and SwiGLU backward are already fused.
 
@@ -259,34 +341,34 @@ We eliminate this intermediate materialization by integrating the replay GEMM in
 
 <a id="alg-3"></a>**Algorithm 3**: MXFP8 backward with fused replay.
 
-```text
-Input: Token-ordered FP8 ${\color[rgb]{0.1367,0.4102,0.7109}\widehat{X}},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{dO}}$ with scales; ${\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{1}},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{2}}$ with 2D scales; routing mask $\pi$ and scores $S$.
-Output: ${\color[rgb]{0.1367,0.4102,0.7109}\widehat{dH}}$ (one payload, two scale layouts), ${\color[rgb]{0.1367,0.4102,0.7109}\widehat{A^{\prime}}}$, and ${\color[rgb]{0.1367,0.4102,0.7109}dS}$.
-Blue: HBM Orange: tensor buffer  Green: epilogue registers
-foreach expert $e$ and work unit $u$ in parallel do
-$\widehat{X}_{e,u}^{(1)}\leftarrow\operatorname{GatherOnLoad}({\color[rgb]{0.1367,0.4102,0.7109}\widehat{X}},\pi_{e,u})$
-${\color[rgb]{0.7578,0.3672,0.0938}H_{e,u}^{(1)}}\leftarrow\operatorname{GEMM}(\widehat{X}_{e,u}^{(1)},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{1,e}^{(1)}})$ // replay tile 1
-${\color[rgb]{0.0781,0.5352,0.332}H_{e,u}^{(1)}}\leftarrow\operatorname{MoveToRegs}({\color[rgb]{0.7578,0.3672,0.0938}H_{e,u}^{(1)}})$ // free replay region
-$\widehat{dO}_{e,u}\leftarrow\operatorname{GatherOnLoad}({\color[rgb]{0.1367,0.4102,0.7109}\widehat{dO}},\pi_{e,u})$
-${\color[rgb]{0.7578,0.3672,0.0938}dA^{\prime}_{e,u}}\leftarrow\operatorname{GEMM}(\widehat{dO}_{e,u},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{2,e}^{\top}})$
-// Keep gradient tile until read
-$\widehat{X}_{e,u}^{(2)}\leftarrow\operatorname{GatherOnLoad}({\color[rgb]{0.1367,0.4102,0.7109}\widehat{X}},\pi_{e,u})$
-${\color[rgb]{0.7578,0.3672,0.0938}H_{e,u}^{(2)}}\leftarrow\operatorname{GEMM}(\widehat{X}_{e,u}^{(2)},{\color[rgb]{0.1367,0.4102,0.7109}\widehat{W}_{1,e}^{(2)}})$ // reuse replay region
-${\color[rgb]{0.0781,0.5352,0.332}\widetilde{dS}_{e,u}}\leftarrow 0$
-for $h\leftarrow 1$ to $2$ do
-if $h=2$ then
-${\color[rgb]{0.0781,0.5352,0.332}H_{e,u}^{(2)}}\leftarrow\operatorname{MoveToRegs}({\color[rgb]{0.7578,0.3672,0.0938}H_{e,u}^{(2)}})$
-${\color[rgb]{0.0781,0.5352,0.332}(dA^{\prime}_{e,u})^{(h)}}\leftarrow\operatorname{MoveToRegs}({\color[rgb]{0.7578,0.3672,0.0938}(dA^{\prime}_{e,u})^{(h)}})$
-${\color[rgb]{0.0781,0.5352,0.332}dA_{e,u}^{(h)}}\leftarrow S_{e,u}\odot{\color[rgb]{0.0781,0.5352,0.332}(dA^{\prime}_{e,u})^{(h)}}$
-$({\color[rgb]{0.0781,0.5352,0.332}A_{e,u}^{(h)}},{\color[rgb]{0.0781,0.5352,0.332}dH_{e,u}^{(h)}})\leftarrow\operatorname{dSwiGLU}({\color[rgb]{0.0781,0.5352,0.332}H_{e,u}^{(h)}},{\color[rgb]{0.0781,0.5352,0.332}dA_{e,u}^{(h)}})$
-${\color[rgb]{0.0781,0.5352,0.332}(A^{\prime}_{e,u})^{(h)}}\leftarrow S_{e,u}\odot{\color[rgb]{0.0781,0.5352,0.332}A_{e,u}^{(h)}}$
-${\color[rgb]{0.0781,0.5352,0.332}\widetilde{dS}_{e,u}}\mathrel{+}=\langle{\color[rgb]{0.0781,0.5352,0.332}(dA^{\prime}_{e,u})^{(h)}},{\color[rgb]{0.0781,0.5352,0.332}A_{e,u}^{(h)}}\rangle$
-$({\color[rgb]{0.1367,0.4102,0.7109}\widehat{dH}_{e,u}^{(h)}},{\color[rgb]{0.1367,0.4102,0.7109}s_{dH,e,u}^{(h)}})\leftarrow Q_{32\times 32}({\color[rgb]{0.0781,0.5352,0.332}dH_{e,u}^{(h)}})$
-// one FP8 payload
-$({\color[rgb]{0.1367,0.4102,0.7109}(\widehat{A^{\prime}}_{e,u})^{(h)}},{\color[rgb]{0.1367,0.4102,0.7109}s_{A^{\prime},e,u}^{(h)}})\leftarrow Q_{32\times 1}({\color[rgb]{0.0781,0.5352,0.332}(A^{\prime}_{e,u})^{(h)}})$
-${\color[rgb]{0.1367,0.4102,0.7109}\widetilde{dS}_{e,u}}\leftarrow{\color[rgb]{0.0781,0.5352,0.332}\widetilde{dS}_{e,u}}$
-${\color[rgb]{0.1367,0.4102,0.7109}dS}\leftarrow\operatorname{ReduceWorkUnits}({\color[rgb]{0.1367,0.4102,0.7109}\widetilde{dS}})$
-```
+> **Input:** Token-ordered FP8 ${\color{#2369b5}\widehat{X}},{\color{#2369b5}\widehat{dO}}$ with scales; ${\color{#2369b5}\widehat{W}_{1}},{\color{#2369b5}\widehat{W}_{2}}$ with 2D scales; routing mask $\pi$ and scores $S$.  
+> **Output:** ${\color{#2369b5}\widehat{dH}}$ (one payload, two scale layouts), ${\color{#2369b5}\widehat{A^{\prime}}}$, and ${\color{#2369b5}dS}$.  
+> <span style="color: #2369b5">Blue: HBM</span> &emsp; <span style="color: #c15e18">Orange: tensor buffer</span> &emsp; <span style="color: #148855">Green: epilogue registers</span>  
+> **foreach** *expert* $e$ *and work unit* $u$ **in parallel do**
+> > $\widehat{X}_{e,u}^{(1)}\leftarrow\operatorname{GatherOnLoad}({\color{#2369b5}\widehat{X}},\pi_{e,u})$  
+> > ${\color{#c15e18}H_{e,u}^{(1)}}\leftarrow\operatorname{GEMM}(\widehat{X}_{e,u}^{(1)},{\color{#2369b5}\widehat{W}_{1,e}^{(1)}})$ &emsp; <span style="color: gray">// replay tile 1</span>  
+> > ${\color{#148855}H_{e,u}^{(1)}}\leftarrow\operatorname{MoveToRegs}({\color{#c15e18}H_{e,u}^{(1)}})$ &emsp; <span style="color: gray">// free replay region</span>  
+> > $\widehat{dO}_{e,u}\leftarrow\operatorname{GatherOnLoad}({\color{#2369b5}\widehat{dO}},\pi_{e,u})$  
+> > ${\color{#c15e18}dA^{\prime}_{e,u}}\leftarrow\operatorname{GEMM}(\widehat{dO}_{e,u},{\color{#2369b5}\widehat{W}_{2,e}^{\top}})$  
+> > <span style="color: gray">// Keep gradient tile until read</span>  
+> > $\widehat{X}_{e,u}^{(2)}\leftarrow\operatorname{GatherOnLoad}({\color{#2369b5}\widehat{X}},\pi_{e,u})$  
+> > ${\color{#c15e18}H_{e,u}^{(2)}}\leftarrow\operatorname{GEMM}(\widehat{X}_{e,u}^{(2)},{\color{#2369b5}\widehat{W}_{1,e}^{(2)}})$ &emsp; <span style="color: gray">// reuse replay region</span>  
+> > ${\color{#148855}\widetilde{dS}_{e,u}}\leftarrow 0$  
+> > **for** $h\leftarrow 1$ **to** $2$ **do**
+> > > **if** $h=2$ **then**
+> > > > ${\color{#148855}H_{e,u}^{(2)}}\leftarrow\operatorname{MoveToRegs}({\color{#c15e18}H_{e,u}^{(2)}})$
+> > >
+> > > ${\color{#148855}(dA^{\prime}_{e,u})^{(h)}}\leftarrow\operatorname{MoveToRegs}({\color{#c15e18}(dA^{\prime}_{e,u})^{(h)}})$  
+> > > ${\color{#148855}dA_{e,u}^{(h)}}\leftarrow S_{e,u}\odot{\color{#148855}(dA^{\prime}_{e,u})^{(h)}}$  
+> > > $({\color{#148855}A_{e,u}^{(h)}},{\color{#148855}dH_{e,u}^{(h)}})\leftarrow\operatorname{dSwiGLU}({\color{#148855}H_{e,u}^{(h)}},{\color{#148855}dA_{e,u}^{(h)}})$  
+> > > ${\color{#148855}(A^{\prime}_{e,u})^{(h)}}\leftarrow S_{e,u}\odot{\color{#148855}A_{e,u}^{(h)}}$  
+> > > ${\color{#148855}\widetilde{dS}_{e,u}}\mathrel{+}=\langle{\color{#148855}(dA^{\prime}_{e,u})^{(h)}},{\color{#148855}A_{e,u}^{(h)}}\rangle$  
+> > > $({\color{#2369b5}\widehat{dH}_{e,u}^{(h)}},{\color{#2369b5}s_{dH,e,u}^{(h)}})\leftarrow Q_{32\times 32}({\color{#148855}dH_{e,u}^{(h)}})$ &emsp; <span style="color: gray">// one FP8 payload</span>  
+> > > $({\color{#2369b5}(\widehat{A^{\prime}}_{e,u})^{(h)}},{\color{#2369b5}s_{A^{\prime},e,u}^{(h)}})\leftarrow Q_{32\times 1}({\color{#148855}(A^{\prime}_{e,u})^{(h)}})$
+> >
+> > ${\color{#2369b5}\widetilde{dS}_{e,u}}\leftarrow{\color{#148855}\widetilde{dS}_{e,u}}$
+>
+> ${\color{#2369b5}dS}\leftarrow\operatorname{ReduceWorkUnits}({\color{#2369b5}\widetilde{dS}})$
 
 Fusing the replay and activation-gradient GEMMs introduces an on-chip storage challenge. A full work unit processes 256 token rows and 256 activation channels. The replayed preactivation $H_{e}$ spans 512 channels across the two SwiGLU branches, while $dA^{\prime}_{e}$ spans 256 channels. Keeping both halves of $H_{e}$ in the tensor buffer at once would leave no room for $dA^{\prime}_{e}$.
 
@@ -328,7 +410,7 @@ Detailed baseline implementations, workload configurations, measurement methodol
 
 Figure 6 compares FacetMoE with NCCL All-to-Allv, DeepEP v2, and HybridEP across different Top-$K$ values.
 
-<a id="fig-6"></a>**Figure 6**: Expert-parallel communication across Top-$K$. All three sparse baselines deduplicate activations per destination GPU and share the lower payload curve in (6(a)). Dispatch measures the complete critical path from local activations ready to the first expert GEMM, and combine ends at the reduced output. DeepEP v2 supports $K\leq 32$.Three line plots across Top-K from 2 to 64 comparing NCCL All-to-Allv, DeepEP v2, HybridEP, and \sysin logical communication payload, complete GEMM-ready dispatch latency, and combine latency.
+<a id="fig-6"></a>![**Figure 6**: Expert-parallel communication across Top-$K$. All three sparse baselines deduplicate activations per destination GPU and share the lower payload curve in (6(a)). Dispatch measures the complete critical path from local activations ready to the first expert GEMM, and combine ends at the reduced output. DeepEP v2 supports $K\leq 32$.Three line plots across Top-K from 2 to 64 comparing NCCL All-to-Allv, DeepEP v2, HybridEP, and FacetMoE in logical communication payload, complete GEMM-ready dispatch latency, and combine latency.](../../imgs/facetmoe/fig6.png)
 
 **Communication volume.** As shown in Figure 6(6(a)), the remote activation payload of destination-deduplicated sparse dispatch increases from 26.2 MiB/GPU at $K=2$ to 110.6 MiB/GPU at $K=32$, approaching the 112 MiB/GPU of FacetMoE. These results confirm our analysis in §2.1: the communication-volume advantage of sparse dispatch diminishes as more experts are activated per token.
 
@@ -340,7 +422,7 @@ Figure 6 compares FacetMoE with NCCL All-to-Allv, DeepEP v2, and HybridEP across
 
 #### 4.3.1. Performance Comparison
 
-**Overall performance.** Table 1 compares the performance of the five router implementations at our main configuration. FacetMoE reduces the overall router latency from 3.365 ms to 1.045 ms, achieving a 3.22×3.22\times speedup over CUDA Core FP32. Although directly using TF32 or BF16 Tensor Core computation achieves lower latency, both introduce substantially larger numerical errors, as discussed in §4.3.2. FacetMoE instead exploits Tensor Cores while preserving the numerical accuracy required by router computation.
+**Overall performance.** Table 1 compares the performance of the five router implementations at our main configuration. FacetMoE reduces the overall router latency from 3.365 ms to 1.045 ms, achieving a 3.22× speedup over CUDA Core FP32. Although directly using TF32 or BF16 Tensor Core computation achieves lower latency, both introduce substantially larger numerical errors, as discussed in §4.3.2. FacetMoE instead exploits Tensor Cores while preserving the numerical accuracy required by router computation.
 
 <a id="table-1"></a>**Table 1**: Router latency at the main configuration (in $\mu$s). The first three columns time each projection independently. The last column directly times one router forward and backward pass.
 
@@ -352,13 +434,13 @@ Figure 6 compares FacetMoE with NCCL All-to-Allv, DeepEP v2, and HybridEP across
 | Chained BF16$\times$3 | 229 | 400 | 449 | 1,206 |
 | Ours ($w=128$) | 156 | 308 | 449 | 1,045 |
 
-**Performance breakdown.** Table 1 further breaks down the latency of the three router GEMMs. Compared with CUDA Core FP32, FacetMoE achieves 6.83×6.83\times, 3.32×3.32\times, and 2.48×2.48\times speedups for $Z$, $dW_{r}$, and $dX_{\mathrm{router}}$, respectively. For $Z$ and $dW_{r}$, our BF16$\times$3 kernels also outperform the chained cuBLAS implementation, reducing their latencies from 229 to 156 $\mu$s and from 400 to 308 $\mu$s, respectively. This is because our kernels integrate operand decomposition, Tensor Core computation, and partial-sum merging rather than executing three separate GEMMs. For $dX_{\mathrm{router}}$, both implementations use the same cuBLAS BF16$\times$9 GEMM. In eager execution, which also includes host-side kernel launch overhead, FacetMoE achieves a 2.05×2.05\times overall speedup over CUDA Core FP32.
+**Performance breakdown.** Table 1 further breaks down the latency of the three router GEMMs. Compared with CUDA Core FP32, FacetMoE achieves 6.83×, 3.32×, and 2.48× speedups for $Z$, $dW_{r}$, and $dX_{\mathrm{router}}$, respectively. For $Z$ and $dW_{r}$, our BF16$\times$3 kernels also outperform the chained cuBLAS implementation, reducing their latencies from 229 to 156 $\mu$s and from 400 to 308 $\mu$s, respectively. This is because our kernels integrate operand decomposition, Tensor Core computation, and partial-sum merging rather than executing three separate GEMMs. For $dX_{\mathrm{router}}$, both implementations use the same cuBLAS BF16$\times$9 GEMM. In eager execution, which also includes host-side kernel launch overhead, FacetMoE achieves a 2.05× overall speedup over CUDA Core FP32.
 
-<a id="fig-7"></a>**Figure 7**: Router forward and backward latency as expert count or tokens per GPU varies. At $E=64$ (asterisk) we pad the FP32 baseline to 128 experts and include padding and slicing in its time. Both methods use the production fallback for score processing at this shape.Two line plots compare CUDA Core FP32 and our router. Our router has lower latency at every expert count and token count tested.
+<a id="fig-7"></a>![**Figure 7**: Router forward and backward latency as expert count or tokens per GPU varies. At $E=64$ (asterisk) we pad the FP32 baseline to 128 experts and include padding and slicing in its time. Both methods use the production fallback for score processing at this shape.Two line plots compare CUDA Core FP32 and our router. Our router has lower latency at every expert count and token count tested.](../../imgs/facetmoe/fig7.png)
 
-**Varying expert counts.** Figure 7 (left) compares router latency as the number of experts increases from 64 to 1,024 (see §2.2). FacetMoE consistently outperforms CUDA Core FP32 across all evaluated expert counts, achieving a speedup of 3.38×3.38\times at $E=1{,}024$. These results demonstrate the effectiveness of our router design for fine-grained MoE architectures with large numbers of experts.
+**Varying expert counts.** Figure 7 (left) compares router latency as the number of experts increases from 64 to 1,024 (see §2.2). FacetMoE consistently outperforms CUDA Core FP32 across all evaluated expert counts, achieving a speedup of 3.38× at $E=1{,}024$. These results demonstrate the effectiveness of our router design for fine-grained MoE architectures with large numbers of experts.
 
-**Varying token counts.** Figure 7 (right) evaluates different token counts from 4,096 to 65,536 while fixing the number of experts at 512. FacetMoE consistently reduces router latency across all evaluated token counts. Overall, across the nine configurations in Figure 7, FacetMoE achieves $1.90$–3.38×3.38\times speedups over CUDA Core FP32.
+**Varying token counts.** Figure 7 (right) evaluates different token counts from 4,096 to 65,536 while fixing the number of experts at 512. FacetMoE consistently reduces router latency across all evaluated token counts. Overall, across the nine configurations in Figure 7, FacetMoE achieves $1.90$–3.38× speedups over CUDA Core FP32.
 
 #### 4.3.2. Numerical Accuracy
 
@@ -374,11 +456,11 @@ We compare the numerical accuracy of different router implementations against FP
 | Chained BF16$\times$3 | 2.10 | 9.11 | 73 |
 | Ours ($w=128$) | 0.142 | 0.312 | 14 |
 
-**Router logits and expert selection.** As shown in Table 2, directly using TF32 and BF16 Tensor Core computation introduces relative errors of 207 and 1,660 ppm in the router logits, respectively. Although BF16 decomposition substantially reduces operand rounding errors, the chained BF16$\times$3 implementation still exhibits a relative error of 2.10 ppm due to Tensor Core accumulation. FacetMoE further reduces this error to 0.142 ppm, which is 5.7×5.7\times lower than that of CUDA Core FP32.
+**Router logits and expert selection.** As shown in Table 2, directly using TF32 and BF16 Tensor Core computation introduces relative errors of 207 and 1,660 ppm in the router logits, respectively. Although BF16 decomposition substantially reduces operand rounding errors, the chained BF16$\times$3 implementation still exhibits a relative error of 2.10 ppm due to Tensor Core accumulation. FacetMoE further reduces this error to 0.142 ppm, which is 5.7× lower than that of CUDA Core FP32.
 
 The improved numerical accuracy also translates into more accurate expert selection. Across approximately 66 million selected expert slots, TF32 and BF16 Tensor Core computation result in 14,271 and 112,456 mismatches against the FP64 reference, respectively. CUDA Core FP32 and chained BF16$\times$3 reduce these numbers to 79 and 73, while FacetMoE further reduces the number of mismatches to only 14. For comparison, rounding the FP64 reference logits to FP32 before applying the production scoring path results in 17 mismatches.
 
-**Router weight gradient.** As shown in Table 2, the chained BF16$\times$3 implementation has a relative error of 9.11 ppm for $dW_{r}$, substantially higher than the 0.812 ppm error of CUDA Core FP32. This demonstrates that decomposing FP32 operands into BF16 components alone is insufficient to address the accumulation errors of Tensor Cores, particularly for long reduction dimensions. By introducing windowed accumulation, FacetMoE reduces the relative error to 0.312 ppm, which is 2.6×2.6\times lower than that of CUDA Core FP32.
+**Router weight gradient.** As shown in Table 2, the chained BF16$\times$3 implementation has a relative error of 9.11 ppm for $dW_{r}$, substantially higher than the 0.812 ppm error of CUDA Core FP32. This demonstrates that decomposing FP32 operands into BF16 components alone is insufficient to address the accumulation errors of Tensor Cores, particularly for long reduction dimensions. By introducing windowed accumulation, FacetMoE reduces the relative error to 0.312 ppm, which is 2.6× lower than that of CUDA Core FP32.
 
 **Router input gradient.** Unlike the router logits and weight gradient, $dX_{\mathrm{router}}$ is ultimately stored in BF16. After BF16 writeback, FacetMoE and CUDA Core FP32 both achieve a relative error of approximately $1.659\times 10^{-3}$. Their outputs match the BF16-rounded FP64 reference in 99.990% and 99.970% of entries, respectively. These results support our design choice of directly using cuBLAS BF16$\times$9 for the router input gradient without additional windowed accumulation.
 
@@ -386,7 +468,7 @@ The improved numerical accuracy also translates into more accurate expert select
 
 We evaluate windowed accumulation and double buffering from §3.2.
 
-<a id="fig-8"></a>**Figure 8**: Window length trades accumulation error against kernel time. Both GEMMs alternate between two tensor buffer regions. Kernel time is relative to a full window for the same projection.Two plots show normalized kernel time and relative error. The shortest window incurs the largest latency overhead, while a full window produces the largest weight-gradient error.
+<a id="fig-8"></a>![**Figure 8**: Window length trades accumulation error against kernel time. Both GEMMs alternate between two tensor buffer regions. Kernel time is relative to a full window for the same projection.Two plots show normalized kernel time and relative error. The shortest window incurs the largest latency overhead, while a full window produces the largest weight-gradient error.](../../imgs/facetmoe/fig8.png)
 
 **Effect of windowed accumulation.** With full-window accumulation, the signed error projections of $Z$ and $dW_{r}$ are $-1.82$ and $-32.68$ ppm, respectively, indicating more pronounced accumulation errors for longer reduction dimensions. With $w=128$, both are reduced in magnitude to 0.095 ppm.
 
@@ -400,13 +482,13 @@ Together, these results demonstrate that windowed accumulation substantially imp
 
 ### 4.4. MXFP8 Expert Computation
 
-<a id="fig-9"></a>![Speed and peak memory of the forward and of the backward call. Speed is in TFLOPS, $6\,TKdn$ and $12\,TKdn$ over the call’s time; the memory axes are ](2612.12992v1/bars_legend.svg)
+<a id="fig-9"></a>![Speed and peak memory of the forward and of the backward call. Speed is in TFLOPS, $6\,TKdn$ and $12\,TKdn$ over the call’s time; the memory axes are ](../../imgs/facetmoe/fig9.png)
 
 **Figure 9**: Speed and peak memory of the forward and of the backward call. Speed is in TFLOPS, $6\,TKdn$ and $12\,TKdn$ over the call’s time; the memory axes are broken. (a, b) The main shape at six token counts. (c, d) The main shape and the expert shapes of five public models at 32,768 tokens (their sizes: Table 12). PyTorch (TorchAO) supports only online weight quantization, so its calls include it and its memory bars include its BF16 weights.Four pairs of bar charts, each with a panel for the forward call beside one for the backward call: TFLOPS per system at six token counts; peak memory per system at six token counts; TFLOPS per system at six expert shapes; peak memory per system at the six shapes.
 
 #### 4.4.1. Performance Comparison
 
-**Overall performance.** Table 3 summarizes the overall speedups of FacetMoE across different workloads. For a complete expert-layer training step, including forward, backward, and weight quantization, FacetMoE achieves $1.34$–2.07×2.07\times speedups over Transformer Engine, $1.68$–2.38×2.38\times over TorchAO, $1.33$–1.61×1.61\times over DeepGEMM++, and $1.22$–1.36×1.36\times over QuACK++.
+**Overall performance.** Table 3 summarizes the overall speedups of FacetMoE across different workloads. For a complete expert-layer training step, including forward, backward, and weight quantization, FacetMoE achieves $1.34$–2.07× speedups over Transformer Engine, $1.68$–2.38× over TorchAO, $1.33$–1.61× over DeepGEMM++, and $1.22$–1.36× over QuACK++.
 
 <a id="table-3"></a>**Table 3**: Our lead over each system, the system’s time divided by ours: its range across the cells the system runs; for the whole step also at the main shape with 32,768 tokens. PyTorch (TorchAO) supports only online weight quantization, so its calls include it.
 
@@ -418,9 +500,9 @@ Together, these results demonstrate that windowed accumulation substantially imp
 | DeepGEMM++ | 1.16 to 1.45 | 1.26 to 1.49 | 1.33 to 1.61 | 1.49 |
 | QuACK++ | 1.13 to 1.32 | 1.14 to 1.33 | 1.22 to 1.36 | 1.34 |
 
-**Varying token counts.** Figure 9(9(a)) compares forward and backward throughput across different token counts. FacetMoE consistently outperforms all baselines, achieving up to 2,157 TFLOPS in forward and 1,625 TFLOPS in backward, with $1.22$–1.32×1.32\times speedups over QuACK++.
+**Varying token counts.** Figure 9(9(a)) compares forward and backward throughput across different token counts. FacetMoE consistently outperforms all baselines, achieving up to 2,157 TFLOPS in forward and 1,625 TFLOPS in backward, with $1.22$–1.32× speedups over QuACK++.
 
-**Varying Top-$K$.** Table 4 (left) compares expert computation performance across different Top-$K$ values. As $K$ increases from 8 to 32, the forward throughput of FacetMoE increases from 1,786 to 2,157 TFLOPS, and its backward throughput increases from 1,279 to 1,625 TFLOPS. Compared with QuACK++, its speedups increase from 1.27×1.27\times to 1.31×1.31\times in forward and from 1.28×1.28\times to 1.32×1.32\times in backward. These results are consistent with our design in §3.3: as the number of routed token–expert pairs ($TK$) increases, avoiding redundant operand materialization and intermediate HBM accesses becomes increasingly beneficial.
+**Varying Top-$K$.** Table 4 (left) compares expert computation performance across different Top-$K$ values. As $K$ increases from 8 to 32, the forward throughput of FacetMoE increases from 1,786 to 2,157 TFLOPS, and its backward throughput increases from 1,279 to 1,625 TFLOPS. Compared with QuACK++, its speedups increase from 1.27× to 1.31× in forward and from 1.28× to 1.32× in backward. These results are consistent with our design in §3.3: as the number of routed token–expert pairs ($TK$) increases, avoiding redundant operand materialization and intermediate HBM accesses becomes increasingly beneficial.
 
 <a id="table-4"></a>**Table 4**: The main shape with fewer experts per token at 32,768 tokens, forward / backward. Left: speed in TFLOPS, measured as the bars of Figure 9(9(a)). Right: peaks in GiB, at the main $K$ the bars of Figure 9(9(b)). PyTorch (TorchAO) supports only online weight quantization, so its speed includes it and its peaks include its BF16 weights.
 
@@ -432,11 +514,11 @@ Together, these results demonstrate that windowed accumulation substantially imp
 | DeepGEMM++ | 1,321 / 875 | 1,481 / 1,007 | 1,583 / 1,103 |
 | QuACK++ | 1,406 / 996 | 1,529 / 1,149 | 1,642 / 1,232 |
 
-**Varying model configurations.** Figure 9(9(c)) evaluates expert configurations derived from five public MoE models, including conventional MoE and LatentMoE architectures. Despite variations in expert count, Top-$K$, hidden dimension, and expert intermediate dimension, FacetMoE consistently outperforms the fastest competing MXFP8 implementation by $1.13$–1.33×1.33\times.
+**Varying model configurations.** Figure 9(9(c)) evaluates expert configurations derived from five public MoE models, including conventional MoE and LatentMoE architectures. Despite variations in expert count, Top-$K$, hidden dimension, and expert intermediate dimension, FacetMoE consistently outperforms the fastest competing MXFP8 implementation by $1.13$–1.33×.
 
 **Performance breakdown.** Figure 10 breaks down execution time into GEMM kernels and other operations. Although our GEMM kernels incorporate additional operations, including row gathering, activation, quantization, and activation replay, FacetMoE substantially reduces the time spent outside GEMM kernels. These results demonstrate the benefit of optimizing the entire expert computation pipeline rather than GEMM throughput alone.
 
-<a id="fig-10"></a>![Where the time of a call goes at 32,768 tokens. Our GEMM kernels hold the steps fused into them.Stacked bars of the time of the forward and of the bac](2612.12992v1/where_column.svg)
+<a id="fig-10"></a>![Where the time of a call goes at 32,768 tokens. Our GEMM kernels hold the steps fused into them.Stacked bars of the time of the forward and of the bac](https://arxiv.org/html/2612.12992v1/where_column.svg)
 
 **Figure 10**: Where the time of a call goes at 32,768 tokens. Our GEMM kernels hold the steps fused into them.Stacked bars of the time of the forward and of the backward call for six expert shapes, split into GEMM kernels and everything else, for ours and two compositions.
 
@@ -450,7 +532,7 @@ Beyond a single chunk, chunked execution further limits the size of temporary te
 
 **Varying Top-$K$.** Table 4 (right) compares peak memory consumption across different Top-$K$ values. As $K$ increases from 8 to 32, the backward peak memory of QuACK++ increases from 9.95 to 19.35 GiB, whereas that of FacetMoE increases from 6.17 to 11.18 GiB. Consequently, the absolute memory savings of FacetMoE increase from 3.78 to 8.17 GiB. This is because the sizes of routed operands and intermediate activations grow linearly with $TK$. By avoiding explicit FP8 gathering for feature-reduction GEMMs, sharing FP8 representations, and eliminating the materialization of replayed activations, FacetMoE limits memory growth as more experts are activated per token.
 
-**Varying model configurations.** Figure 9(9(d)) demonstrates that our memory savings generalize across different model configurations. Compared with QuACK++, FacetMoE reduces backward peak memory by 26–52%. At two of the five public-model configurations, its forward peak memory is $1.00$–1.01×1.01\times that of QuACK++ (Table 14). The memory savings are particularly pronounced in backward, where fused activation replay eliminates the materialization of preactivations and shared FP8 representations avoid duplicate storage of activation gradients.
+**Varying model configurations.** Figure 9(9(d)) demonstrates that our memory savings generalize across different model configurations. Compared with QuACK++, FacetMoE reduces backward peak memory by 26–52%. At two of the five public-model configurations, its forward peak memory is $1.00$–1.01× that of QuACK++ (Table 14). The memory savings are particularly pronounced in backward, where fused activation replay eliminates the materialization of preactivations and shared FP8 representations avoid duplicate storage of activation gradients.
 
 #### 4.4.3. Numerical Accuracy
 
@@ -469,7 +551,7 @@ Our shared FP8 representations use $32\times 32$ scaling blocks instead of the o
 
 **Gaussian inputs.** As shown in Table 5, FacetMoE achieves essentially the same numerical accuracy as standard MXFP8, with relative $L_{1}$ errors ranging from 0.066 to 0.069 across the five evaluated output and gradient tensors. Across five random draws, its errors remain within 0.2% of those of QuACK++.
 
-**Stress inputs.** Under inputs with large magnitude variations and outliers, four of the five evaluated tensors exhibit $0.88$–1.05×1.05\times the errors of standard MXFP8 (QuACK++), while $dW_{\mathrm{gate}}$ exhibits $1.21$–1.35×1.35\times the error. The degradation is more pronounced in individual rows of small magnitude.
+**Stress inputs.** Under inputs with large magnitude variations and outliers, four of the five evaluated tensors exhibit $0.88$–1.05× the errors of standard MXFP8 (QuACK++), while $dW_{\mathrm{gate}}$ exhibits $1.21$–1.35× the error. The degradation is more pronounced in individual rows of small magnitude.
 
 **Impact of coarser scaling.** Restoring standard one-dimensional weight scaling while retaining two-dimensional scaling for $dH_{e}$ reduces the error of $dW_{\mathrm{gate}}$ to the level of standard MXFP8. This indicates that coarser weight scaling is the primary source of its additional error.
 
@@ -481,7 +563,7 @@ We next evaluate the benefits of integrating routing-decoupled communication, hi
 
 #### 4.5.1. Performance Comparison
 
-**Overall performance.** Table 6 compares the forward and backward latency of different distributed MoE implementations at our main configuration. FacetMoE achieves 2.49×2.49\times and 2.09×2.09\times speedups in forward and backward, respectively, over Dist-MoE, the fastest baseline. Overall, FacetMoE reduces the combined forward and backward latency from 88.80 to 40.04 ms, achieving a 2.22×2.22\times speedup.
+**Overall performance.** Table 6 compares the forward and backward latency of different distributed MoE implementations at our main configuration. FacetMoE achieves 2.49× and 2.09× speedups in forward and backward, respectively, over Dist-MoE, the fastest baseline. Overall, FacetMoE reduces the combined forward and backward latency from 88.80 to 40.04 ms, achieving a 2.22× speedup.
 
 <a id="table-6"></a>**Table 6**: Full routed MoE layer measurements at 32,768 tokens per GPU with activation checkpointing. Memory peaks use the PyTorch allocator.
 
@@ -496,13 +578,13 @@ We next evaluate the benefits of integrating routing-decoupled communication, hi
 | Dist-MoE + TorchTitan router | 30.82 | 57.99 | 40.93 | 41.71 |
 | FacetMoE (ours) | **12.35** | **27.69** | **4.51** | **7.24** |
 
-<a id="fig-11"></a>![Full routed-layer latency across token counts, Top-$K$ values, and model configurations. Forward is shown above backward. The model sweep uses 32,768 ](2612.12992v1/moe_layer_performance.svg)
+<a id="fig-11"></a>![Full routed-layer latency across token counts, Top-$K$ values, and model configurations. Forward is shown above backward. The model sweep uses 32,768 ](https://arxiv.org/html/2612.12992v1/moe_layer_performance.svg)
 
 **Figure 11**: Full routed-layer latency across token counts, Top-$K$ values, and model configurations. Forward is shown above backward. The model sweep uses 32,768 tokens per GPU, and DeepSeek-V4 denotes the Flash shape. The token axis uses $1\mathrm{k}=1024$. A cross marks the unsupported DeepEP v2 point at $K=64$.Grouped bars for seven MXFP8 MoE implementations in a two-by-three grid. Columns vary tokens, selected experts per token, and model shape. Rows show forward and backward latency.
 
-**Varying token counts.** Figure 11 (left) compares different token counts from 4,096 to 65,536 per GPU. FacetMoE consistently achieves the lowest forward and backward latency across all evaluated token counts. Its combined speedup over Dist-MoE increases from 1.36×1.36\times at 4,096 tokens to 2.33×2.33\times at 65,536 tokens per GPU.
+**Varying token counts.** Figure 11 (left) compares different token counts from 4,096 to 65,536 per GPU. FacetMoE consistently achieves the lowest forward and backward latency across all evaluated token counts. Its combined speedup over Dist-MoE increases from 1.36× at 4,096 tokens to 2.33× at 65,536 tokens per GPU.
 
-**Varying Top-$K$.** Figure 11 (middle) compares different Top-$K$ values. The combined speedup of FacetMoE over Dist-MoE increases from 1.19×1.19\times at $K=8$ to 2.50×2.50\times at $K=64$. These results demonstrate the increasing benefits of FacetMoE as more experts are activated per token, where the advantages of sparse communication diminish and the overhead of routed operand materialization increases. The evaluated DeepEP v2 implementation does not support $K=64$.
+**Varying Top-$K$.** Figure 11 (middle) compares different Top-$K$ values. The combined speedup of FacetMoE over Dist-MoE increases from 1.19× at $K=8$ to 2.50× at $K=64$. These results demonstrate the increasing benefits of FacetMoE as more experts are activated per token, where the advantages of sparse communication diminish and the overhead of routed operand materialization increases. The evaluated DeepEP v2 implementation does not support $K=64$.
 
 **Varying model configurations.** Figure 11 (right) evaluates expert configurations derived from GLM-5.2, Qwen3.5-397B-A17B, DeepSeek-V4-Flash, and Kimi K3. FacetMoE achieves the lowest combined latency on three of the four evaluated model configurations. On the DeepSeek-V4-Flash configuration, FacetMoE and Dist-MoE achieve comparable performance, with combined latencies of 35.13 and 34.34 ms, respectively.
 
@@ -510,15 +592,15 @@ We next evaluate the benefits of integrating routing-decoupled communication, hi
 
 **Overall memory consumption.** Table 6 also compares peak memory allocated through the PyTorch allocator. At our main configuration, FacetMoE reaches only 4.51 GiB in forward and 7.24 GiB in backward. Its runtime separately reports 2.61 GiB of symmetric communication buffers on rank zero. These allocator peaks should therefore be distinguished from device-level peak memory.
 
-<a id="fig-12"></a>![Forward and backward allocator peaks in the sweeps of Figure 11. A cross marks the unsupported DeepEP v2 point at $K=64$.Grouped bars for seven MXFP8 ](2612.12992v1/moe_layer_memory.svg)
+<a id="fig-12"></a>![Forward and backward allocator peaks in the sweeps of Figure 11. A cross marks the unsupported DeepEP v2 point at $K=64$.Grouped bars for seven MXFP8 ](https://arxiv.org/html/2612.12992v1/moe_layer_memory.svg)
 
 **Figure 12**: Forward and backward allocator peaks in the sweeps of Figure 11. A cross marks the unsupported DeepEP v2 point at $K=64$.Grouped bars for seven MXFP8 MoE implementations. Columns vary tokens, Top-K, and model shape. The top row shows forward peak allocation and the bottom row shows backward peak allocation.
 
-**Varying token counts.** Figure 12 (left) shows that FacetMoE achieves the lowest forward and backward allocator peaks across all evaluated token counts. As the number of tokens per GPU increases from 4,096 to 65,536, its backward peak increases from 2.99 to 12.10 GiB. Across the token sweep, the smallest baseline backward peaks are $2.20$–5.67×5.67\times those of FacetMoE.
+**Varying token counts.** Figure 12 (left) shows that FacetMoE achieves the lowest forward and backward allocator peaks across all evaluated token counts. As the number of tokens per GPU increases from 4,096 to 65,536, its backward peak increases from 2.99 to 12.10 GiB. Across the token sweep, the smallest baseline backward peaks are $2.20$–5.67× those of FacetMoE.
 
-**Varying Top-$K$.** Figure 12 (middle) compares peak memory consumption across different Top-$K$ values. As $K$ increases from 8 to 64, the forward peak of FacetMoE increases from 2.48 to 7.21 GiB, while its backward peak increases from 4.68 to 10.63 GiB. At $K=64$, the smallest available baseline forward and backward peaks are 5.03×5.03\times and 6.36×6.36\times those of FacetMoE, respectively.
+**Varying Top-$K$.** Figure 12 (middle) compares peak memory consumption across different Top-$K$ values. As $K$ increases from 8 to 64, the forward peak of FacetMoE increases from 2.48 to 7.21 GiB, while its backward peak increases from 4.68 to 10.63 GiB. At $K=64$, the smallest available baseline forward and backward peaks are 5.03× and 6.36× those of FacetMoE, respectively.
 
-**Varying model configurations.** Figure 12 (right) shows that FacetMoE achieves the lowest forward and backward allocator peaks across all four public-model configurations. The smallest baseline peaks across these configurations are $2.39$–2.50×2.50\times those of FacetMoE in forward and $1.80$–2.22×2.22\times in backward.
+**Varying model configurations.** Figure 12 (right) shows that FacetMoE achieves the lowest forward and backward allocator peaks across all four public-model configurations. The smallest baseline peaks across these configurations are $2.39$–2.50× those of FacetMoE in forward and $1.80$–2.22× in backward.
 
 These memory savings are consistent with our designs that reduce communication buffer sizes, avoid redundant FP8 representations, and eliminate intermediate tensor materialization.
 
@@ -547,7 +629,7 @@ These results show that integrating the three designs preserves numerical accura
 
 We evaluate whether the improvements of FacetMoE translate into end-to-end training efficiency without compromising model convergence. We integrate FacetMoE into Megatron-Core and evaluate two training workloads on FineWeb-Edu: from-scratch pretraining of FG-OLMoE on 8 GPUs and continued pretraining of Nemotron 3 Super (120B-A12B) ([NVIDIA, 2026e](#bib.bib25)) on 64 GPUs. For each model, we train on 1.05B tokens and compare FacetMoE with Megatron-Core using BF16 All-to-All and MXFP8 HybridEP. Detailed training configurations and additional throughput sweeps are provided in Appendices B.5 and C.5.
 
-<a id="fig-13"></a>**Figure 13**: End-to-end loss trajectories as a function of cumulative training-step time over 1.05B tokens on (13(a)) FG-OLMoE (8 GPUs, 4,000 steps; validation loss) and (13(b)) Nemotron 3 Super (64 GPUs, 1,000 steps; cumulative mean training loss). Token-indexed curves are provided in Appendix C.5.Two side-by-side plots with a shared legend comparing BF16 All-to-All, MXFP8 HybridEP, and \sysby cumulative training-step time. On FG-OLMoE (8 GPUs), \syscompletes training in 0.75 hours versus 1.03 and 1.46 hours. On Nemotron 3 Super (64 GPUs), \syscompletes training in 1.57 hours versus 2.17 and 2.11 hours.
+<a id="fig-13"></a>![**Figure 13**: End-to-end loss trajectories as a function of cumulative training-step time over 1.05B tokens on (13(a)) FG-OLMoE (8 GPUs, 4,000 steps; validation loss) and (13(b)) Nemotron 3 Super (64 GPUs, 1,000 steps; cumulative mean training loss). Token-indexed curves are provided in Appendix C.5.Two side-by-side plots with a shared legend comparing BF16 All-to-All, MXFP8 HybridEP, and FacetMoE by cumulative training-step time. On FG-OLMoE (8 GPUs), FacetMoE completes training in 0.75 hours versus 1.03 and 1.46 hours. On Nemotron 3 Super (64 GPUs), FacetMoE completes training in 1.57 hours versus 2.17 and 2.11 hours.](../../imgs/facetmoe/fig13.png)
 
 <a id="table-8"></a>**Table 8**: End-to-end training over 1.05B tokens on FG-OLMoE (4,000 steps, 8 GPUs) and Nemotron 3 Super (1,000 steps, 64 GPUs). Training time denotes cumulative training-step time, excluding validation, checkpointing, and process startup.
 
@@ -561,9 +643,9 @@ We evaluate whether the improvements of FacetMoE translate into end-to-end train
 | Super | MXFP8 HybridEP | 2.17 | 167.1 | 1.6845 |
 | (64 GPUs) | **FacetMoE** | **1.57** | **131.1** | 1.6845 |
 
-**Training efficiency.** As shown in Table 8, FacetMoE substantially reduces training time and peak device memory at both scales. Compared with BF16 All-to-All, FacetMoE completes training 1.94×1.94\times and 1.34×1.34\times faster on FG-OLMoE and Nemotron 3 Super, respectively, while reducing peak device memory by 66% and 17%. Compared with MXFP8 HybridEP, FacetMoE achieves a 1.38×1.38\times training speedup on both models and reduces peak device memory by 54% and 22%, respectively.
+**Training efficiency.** As shown in Table 8, FacetMoE substantially reduces training time and peak device memory at both scales. Compared with BF16 All-to-All, FacetMoE completes training 1.94× and 1.34× faster on FG-OLMoE and Nemotron 3 Super, respectively, while reducing peak device memory by 66% and 17%. Compared with MXFP8 HybridEP, FacetMoE achieves a 1.38× training speedup on both models and reduces peak device memory by 54% and 22%, respectively.
 
-**Training convergence.** Across both models, FacetMoE achieves comparable validation loss to the baselines at the same 1.05B-token training budget (Table 8). As Figure 13 shows, its improved execution efficiency translates into faster time-to-quality. In particular, FacetMoE reaches the final validation loss of BF16 All-to-All on FG-OLMoE 2.00×2.00\times faster (0.73 vs. 1.46 h). These results demonstrate that the benefits of FacetMoE extend beyond individual MoE layers to large-scale end-to-end model training.
+**Training convergence.** Across both models, FacetMoE achieves comparable validation loss to the baselines at the same 1.05B-token training budget (Table 8). As Figure 13 shows, its improved execution efficiency translates into faster time-to-quality. In particular, FacetMoE reaches the final validation loss of BF16 All-to-All on FG-OLMoE 2.00× faster (0.73 vs. 1.46 h). These results demonstrate that the benefits of FacetMoE extend beyond individual MoE layers to large-scale end-to-end model training.
 
 ## 5. Conclusion
 
@@ -1008,9 +1090,9 @@ Table 5 compares our layer with the four MXFP8 baselines listed in Table 10.
 
 ### C.5. Additional End-to-End Training Results
 
-<a id="fig-15"></a>**Figure 15**: End-to-end loss trajectories as a function of consumed training tokens over 1.05B tokens on (15(a)) FG-OLMoE (8 GPUs, 4,000 steps; validation loss) and (15(b)) Nemotron 3 Super (64 GPUs, 1,000 steps; cumulative mean training loss).Two side-by-side plots with a shared legend comparing BF16 All-to-All, MXFP8 HybridEP, and \sysby consumed training tokens up to 1.05B tokens. All three curves overlap closely on both FG-OLMoE and Nemotron 3 Super.
+<a id="fig-15"></a>**Figure 15**: End-to-end loss trajectories as a function of consumed training tokens over 1.05B tokens on (15(a)) FG-OLMoE (8 GPUs, 4,000 steps; validation loss) and (15(b)) Nemotron 3 Super (64 GPUs, 1,000 steps; cumulative mean training loss).Two side-by-side plots with a shared legend comparing BF16 All-to-All, MXFP8 HybridEP, and FacetMoE by consumed training tokens up to 1.05B tokens. All three curves overlap closely on both FG-OLMoE and Nemotron 3 Super.
 
-**Token-indexed convergence and numerical stability.** Figure 15 plots the token-indexed loss trajectories corresponding to the time-to-quality curves in Figure 13. Across all 4,000-step FG-OLMoE runs and 1,000-step Nemotron 3 Super runs, every system completed training with zero NaN/Inf values or skipped iterations and passed full-rank SHA-256 checkpoint-resume digest checks. On FG-OLMoE (Figure 1515(a)), the three systems follow virtually identical trajectories across all 40 validation checkpoints, reaching final losses of 3.0185, 3.0128, and 3.0132; over the second half of training (steps 2,000–4,000), the paired validation-loss difference between FacetMoE and MXFP8 HybridEP averages $+0.0010$ ($+0.0001$ to $+0.0021$), well within single-seed variation, while FacetMoE averages $0.0047$ lower than BF16 All-to-All. After the initial warm-up phase (steps 401–4,000), FacetMoE sustains 48,977 tokens/s/GPU compared with 36,048 tokens/s/GPU for selective MXFP8 HybridEP (1.36×1.36\times) and 25,217 tokens/s/GPU for BF16 All-to-All (1.94×1.94\times).
+**Token-indexed convergence and numerical stability.** Figure 15 plots the token-indexed loss trajectories corresponding to the time-to-quality curves in Figure 13. Across all 4,000-step FG-OLMoE runs and 1,000-step Nemotron 3 Super runs, every system completed training with zero NaN/Inf values or skipped iterations and passed full-rank SHA-256 checkpoint-resume digest checks. On FG-OLMoE (Figure 1515(a)), the three systems follow virtually identical trajectories across all 40 validation checkpoints, reaching final losses of 3.0185, 3.0128, and 3.0132; over the second half of training (steps 2,000–4,000), the paired validation-loss difference between FacetMoE and MXFP8 HybridEP averages $+0.0010$ ($+0.0001$ to $+0.0021$), well within single-seed variation, while FacetMoE averages $0.0047$ lower than BF16 All-to-All. After the initial warm-up phase (steps 401–4,000), FacetMoE sustains 48,977 tokens/s/GPU compared with 36,048 tokens/s/GPU for selective MXFP8 HybridEP (1.36×) and 25,217 tokens/s/GPU for BF16 All-to-All (1.94×).
 
 On Nemotron 3 Super, prior to the 64-GPU runs we verified FacetMoE’s LatentMoE layer (windowed Tensor Core router, MXFP8 latent AllGather–ReduceScatter, and producer-fused squared-ReLU MXFP8 kernels with fused backward replay) against a distributed FP32 reference on Layer 1 of the pretrained checkpoint across eight GPUs, achieving 100.0% Top-22 expert-selection agreement and relative $L_{2}$ errors of 1.15% on layer outputs and 2.91% on input gradients (0.29% on the BF16 evaluation path). During the 1,000-step 64-GPU training runs (Figure 1515(b)), all three systems track identical cumulative training-loss dynamics from 1.705 down to 1.679. Across all ten 100-step paired BF16 validation checkpoints (10,240 distinct 4,096-token sequences), FacetMoE’s validation loss remains within $[-0.00008,+0.00013]$ of BF16 All-to-All (mean $+0.00006$) and averages $0.00005$ lower than MXFP8 HybridEP over steps 500–1,000 (1.6711 vs. 1.6709 and 1.6712 on the step-1,000 validation shard, and 1.6845 vs. 1.6844 and 1.6845 on the full-reset validation set).
 
@@ -1042,9 +1124,9 @@ On Nemotron 3 Super, prior to the 64-GPU runs we verified FacetMoE’s LatentMoE
 | MXFP8 HybridEP (sel.) | 40.5 | 54.7 | 83.7 | 141.2 |
 | **FacetMoE (ours)** | **30.0** | **35.0** | **44.4** | **63.6** |
 
-**FG-OLMoE dispatcher, recomputation, and microbatch sweeps.** Table 17 compares all six FG-OLMoE configurations at $\mathrm{MBS}=8$ (32,768 tokens per GPU), including both full MoE-layer recomputation (*full*, matching the checkpointing granularity of Section 4.5 and FacetMoE) and Megatron-Core’s selective expert-activation recomputation (*selective*). FacetMoE achieves $46{,}980\pm 168$ tokens/s/GPU at 63.6 GiB peak device memory—delivering 2.00×2.00\times, 1.68×1.68\times, and 1.42×1.42\times speedups and 67.8%, 30.6%, and 55.0% memory reductions over BF16 All-to-All, full-recompute MXFP8 HybridEP, and selective MXFP8 HybridEP, respectively. Among Megatron-Core’s MXFP8 dispatchers, AllGather–ReduceScatter outperforms All-to-All by 1.33×1.33\times ($29{,}563$ vs. $22{,}252$ tokens/s/GPU), confirming that dense collectives outperform sparse All-to-All under Top-32 routing. Table 18 sweeps $\mathrm{MBS}\in\{1,2,4,8\}$ at fixed $\mathrm{GBS}=64$: even at $\mathrm{MBS}=1$ where eight gradient-accumulation microbatches expose host dispatch overhead, FacetMoE outperforms full and selective MXFP8 HybridEP by 1.32×1.32\times and 1.10×1.10\times (1.85×1.85\times over BF16 All-to-All) at 30.0 GiB. Under an 80 GiB per-GPU device-memory budget—where selective and full-recompute MXFP8 HybridEP are limited to $\mathrm{MBS}=2$ (16,149 tokens/s/GPU) and $\mathrm{MBS}=4$ (22,908 tokens/s/GPU), respectively—FacetMoE sustains $\mathrm{MBS}=8$ at 63.6 GiB, yielding 2.91×2.91\times and 2.05×2.05\times higher reachable training throughput.
+**FG-OLMoE dispatcher, recomputation, and microbatch sweeps.** Table 17 compares all six FG-OLMoE configurations at $\mathrm{MBS}=8$ (32,768 tokens per GPU), including both full MoE-layer recomputation (*full*, matching the checkpointing granularity of Section 4.5 and FacetMoE) and Megatron-Core’s selective expert-activation recomputation (*selective*). FacetMoE achieves $46{,}980\pm 168$ tokens/s/GPU at 63.6 GiB peak device memory—delivering 2.00×, 1.68×, and 1.42× speedups and 67.8%, 30.6%, and 55.0% memory reductions over BF16 All-to-All, full-recompute MXFP8 HybridEP, and selective MXFP8 HybridEP, respectively. Among Megatron-Core’s MXFP8 dispatchers, AllGather–ReduceScatter outperforms All-to-All by 1.33× ($29{,}563$ vs. $22{,}252$ tokens/s/GPU), confirming that dense collectives outperform sparse All-to-All under Top-32 routing. Table 18 sweeps $\mathrm{MBS}\in\{1,2,4,8\}$ at fixed $\mathrm{GBS}=64$: even at $\mathrm{MBS}=1$ where eight gradient-accumulation microbatches expose host dispatch overhead, FacetMoE outperforms full and selective MXFP8 HybridEP by 1.32× and 1.10× (1.85× over BF16 All-to-All) at 30.0 GiB. Under an 80 GiB per-GPU device-memory budget—where selective and full-recompute MXFP8 HybridEP are limited to $\mathrm{MBS}=2$ (16,149 tokens/s/GPU) and $\mathrm{MBS}=4$ (22,908 tokens/s/GPU), respectively—FacetMoE sustains $\mathrm{MBS}=8$ at 63.6 GiB, yielding 2.91× and 2.05× higher reachable training throughput.
 
-**Nemotron 3 Super throughput and dispatcher breakdown.** Under matched manual garbage-collection control in the 1,000-step 64-GPU runs, FacetMoE achieves 2,891 tokens/s/GPU (5.65 s median step time), outperforming BF16 All-to-All (2,149 tokens/s/GPU, 7.60 s) by 1.35×1.35\times and selective MXFP8 HybridEP (2,097 tokens/s/GPU, 7.79 s) by 1.38×1.38\times. Table 19 further compares all five dispatchers over 120 steps on the same 64-GPU cluster under default Python garbage collection. MXFP8 AllGather–ReduceScatter continues to outperform MXFP8 All-to-All under both whole-window and 10th-percentile pure-GPU step throughput, whereas switching BF16 All-to-All to unfused MXFP8 All-to-All reduces window throughput by 11.8% and adds 11.1 GiB of device memory. At $\mathrm{MBS}=1$, each local expert receives only $\sim$1,408 tokens across narrow $1{,}024\times 2{,}688$ projections while latent compression already shrinks intra-node dispatch volume by 4×4\times; discrete block-scaled quantization, 32-row alignment padding, host metadata synchronization, and dual-layout FP8 weight caching in the baseline stack therefore outweigh raw MXFP8 GEMM savings and offset HybridEP’s communication gains (leaving MXFP8 HybridEP 2.4% slower and 9.2 GiB heavier than BF16 All-to-All under `--manual-gc`). By combining pre-routing MXFP8 latent multicast, epilogue-fused squared-ReLU quantization, and on-chip activation replay, FacetMoE eliminates these overheads and lowers 64-GPU peak device memory to 131.1 GiB—making it the only evaluated system that fits $\mathrm{PP}=2$ training within a 141 GiB per-GPU memory budget.
+**Nemotron 3 Super throughput and dispatcher breakdown.** Under matched manual garbage-collection control in the 1,000-step 64-GPU runs, FacetMoE achieves 2,891 tokens/s/GPU (5.65 s median step time), outperforming BF16 All-to-All (2,149 tokens/s/GPU, 7.60 s) by 1.35× and selective MXFP8 HybridEP (2,097 tokens/s/GPU, 7.79 s) by 1.38×. Table 19 further compares all five dispatchers over 120 steps on the same 64-GPU cluster under default Python garbage collection. MXFP8 AllGather–ReduceScatter continues to outperform MXFP8 All-to-All under both whole-window and 10th-percentile pure-GPU step throughput, whereas switching BF16 All-to-All to unfused MXFP8 All-to-All reduces window throughput by 11.8% and adds 11.1 GiB of device memory. At $\mathrm{MBS}=1$, each local expert receives only $\sim$1,408 tokens across narrow $1{,}024\times 2{,}688$ projections while latent compression already shrinks intra-node dispatch volume by 4×; discrete block-scaled quantization, 32-row alignment padding, host metadata synchronization, and dual-layout FP8 weight caching in the baseline stack therefore outweigh raw MXFP8 GEMM savings and offset HybridEP’s communication gains (leaving MXFP8 HybridEP 2.4% slower and 9.2 GiB heavier than BF16 All-to-All under `--manual-gc`). By combining pre-routing MXFP8 latent multicast, epilogue-fused squared-ReLU quantization, and on-chip activation replay, FacetMoE eliminates these overheads and lowers 64-GPU peak device memory to 131.1 GiB—making it the only evaluated system that fits $\mathrm{PP}=2$ training within a 141 GiB per-GPU memory budget.
 
 <a id="table-19"></a>**Table 19**: Five-system 120-step comparison on Nemotron 3 Super (120B-A12B) across 64 GPUs ($\mathrm{PP}=2$, $\mathrm{EP}=8$, $\mathrm{DP}=32$, $\mathrm{MBS}=1$, $\mathrm{GBS}=256$) under default Python GC. Window and $p_{10}$ report steps 21–120 throughput and 10th-percentile pure-GPU step throughput (tokens/s/GPU); Alloc. and Device report PyTorch allocated and NVML device peak memory (GiB).
 
