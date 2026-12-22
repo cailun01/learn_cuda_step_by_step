@@ -41,6 +41,11 @@ jobs:
         # absolute/unrecognized links that would otherwise fail the build.
         run: mkdocs build
 
+      - name: Copy shared images
+        # Some docs link to ../../imgs/... (repo-root imgs/), which lives outside
+        # docs_dir (markdowns/), so MkDocs does not copy it into site/.
+        run: cp -r imgs site/imgs
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
