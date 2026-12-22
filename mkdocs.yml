@@ -1,0 +1,78 @@
+site_name: learn_cuda_step_by_step
+docs_dir: markdowns
+site_url: https://cailun01.github.io/learn_cuda_step_by_step/
+
+repo_url: https://github.com/cailun01/learn_cuda_step_by_step
+repo_name: cailun01/learn_cuda_step_by_step
+
+theme:
+  name: material
+  language: zh
+  features:
+    # 顶部导航（tabs）
+    - navigation.tabs
+    - navigation.top
+    # 搜索
+    - search.highlight
+    - search.share
+    - search.suggest
+    # 代码块
+    - content.code.copy
+    - content.code.select
+    - content.code.annotate
+    # 目录 / 链接
+    - toc.follow
+    - navigation.indexes
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - tables
+  - md_in_html
+  - sane_lists
+  - toc:
+      permalink: true
+      toc_depth: 3
+  - pymdownx.arithmatex:
+      # generic: true -> 输出 <span class="arithmatex">…</span>，交给 KaTeX 在浏览器里渲染
+      # 支持行内 $...$ 与块级 $$...$$
+      generic: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+# KaTeX（0.16.9）：
+# - 前两个 <script> 指向 CDN（jsDelivr）；第三个是本地脚本。
+# - 注意：docs_dir 是 markdowns，所以本地脚本的实际路径是 markdowns/javascripts/mathjax.js。
+# - 离线 / CDN 不可用时，把下面两个 URL 换成本地文件即可，例如：
+#     - javascripts/katex/katex.min.js
+#     - javascripts/katex/contrib/auto-render.min.js
+#   （把 katex/dist/katex.min.css、katex.min.js、contrib/auto-render.min.js 复制到
+#     markdowns/javascripts/katex/ 下，并把对应 css 加到下面的 extra_css 里）
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js
+  - https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js
+  - javascripts/mathjax.js
+
+extra_css:
+  - https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css
+
+# markdowns 里的文件名带空格 / 括号 / 中文，内容里有大量 $...$，
+# 链接校验很容易误报，全部降级为忽略，保证构建不被链接问题打断。
+# （MkDocs 1.5+ 写法。只有 warning 会被 --strict 提升为 error，ignore 不会。）
+validation:
+  nav:
+    omitted_files: ignore
+  links:
+    not_found: ignore
+    anchors: ignore
+    absolute_links: ignore
+    unrecognized_links: ignore
+
+# 不写 nav，使用 MkDocs 自动生成的导航；此配置为空表示不额外排除导航项。
+not_in_nav: ''
