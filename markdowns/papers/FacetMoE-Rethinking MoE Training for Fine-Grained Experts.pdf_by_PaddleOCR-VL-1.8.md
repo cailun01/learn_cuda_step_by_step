@@ -315,7 +315,7 @@ $$
 
 **Figure 3**: FP8 operand preparation for feature-reduction GEMMs. Both paths read $TK$ routed rows. Gathering on load avoids the additional $TKd$-element FP8 write to HBM.Two stacked subfigures compare explicit FP8 gather and gather on load for three tokens routed to two experts each. The first writes six expert-ordered FP8 rows to HBM. The second keeps three token-order FP8 rows, gathers the scales ahead of time, and fetches the same six routed rows inside the grouped GEMM.
 
-<a id="fig-4"></a>![One $32\times 32$ block of a weight.One block of a weight drawn three times: twice cut into stripes, along either axis, each with its row of 32 scales](https://arxiv.org/html/2612.12992v1/payload.svg)
+<a id="fig-4"></a>![One $32\times 32$ block of a weight.One block of a weight drawn three times: twice cut into stripes, along either axis, each with its row of 32 scales](../../imgs/facetmoe/fig4.png)
 
 **Figure 4**: One $32\times 32$ block of a weight.One block of a weight drawn three times: twice cut into stripes, along either axis, each with its row of 32 scales and its own product; once whole, read by both products, with its one scale drawn beside each.
 
